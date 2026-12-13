@@ -1,0 +1,15 @@
+[package]
+name = "systematic-scheduler"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Systematic stage 3 crate (placeholder — to be implemented)."
+
+[dependencies]
+systematic-api = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+thiserror = { workspace = true }

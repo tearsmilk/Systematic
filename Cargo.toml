@@ -4,6 +4,8 @@ members = [
     "crates/systematic-api",
     "crates/systematic-config",
     "crates/systematic-process",
+    "crates/systematic-scheduler",
+    "crates/systematic-memory",
     "crates/systematic-kernel",
     "crates/systematic-console",
     "crates/systematic-bootstrap",
@@ -34,6 +36,8 @@ anyhow = "1.0.95"
 systematic-api = { path = "crates/systematic-api" }
 systematic-config = { path = "crates/systematic-config" }
 systematic-process = { path = "crates/systematic-process" }
+systematic-scheduler = { path = "crates/systematic-scheduler" }
+systematic-memory = { path = "crates/systematic-memory" }
 systematic-kernel = { path = "crates/systematic-kernel" }
 systematic-console = { path = "crates/systematic-console" }
 

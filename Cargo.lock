@@ -303,10 +303,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "systematic-memory"
+version = "0.1.0"
+dependencies = [
+ "systematic-api",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "systematic-process"
 version = "0.1.0"
 dependencies = [
  "systematic-api",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "systematic-scheduler"
+version = "0.1.0"
+dependencies = [
+ "systematic-api",
+ "thiserror",
  "tokio",
  "tracing",
 ]
