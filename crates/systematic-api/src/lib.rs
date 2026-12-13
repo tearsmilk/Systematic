@@ -105,7 +105,10 @@ pub enum ServerState {
 impl ServerState {
     /// Whether the microserver is currently live (process up).
     pub fn is_live(self) -> bool {
-        matches!(self, ServerState::Starting | ServerState::Running | ServerState::Stopping)
+        matches!(
+            self,
+            ServerState::Starting | ServerState::Running | ServerState::Stopping
+        )
     }
 
     /// Whether this is a terminal "it went wrong" state.

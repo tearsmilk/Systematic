@@ -8,10 +8,12 @@
 //! It holds no async state yet; it is a plain, synchronous core that the bootstrap drives.
 
 use std::collections::BTreeMap;
-use std::time::Instant;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use systematic_api::{Error, Result, ServerId, ServerState, VirtualPort};
 use systematic_config::{Config, ServerConfig};
+use systematic_process::{LaunchSpec, ProcessManager, RestartPolicy};
 
 /// A live view of one microserver the kernel knows about.
 #[derive(Clone, Debug)]
@@ -28,6 +30,9 @@ pub struct ServerRecord {
 pub struct Kernel {
     config: Config,
     servers: BTreeMap<ServerId, ServerRecord>,
+    process: ProcessManager,
+    /// Base directory holding each microserver's folder (`servers/<id>`).
+    base_dir: PathBuf,
     started_at: Instant,
 }
 
@@ -42,8 +47,108 @@ impl Kernel {
         Ok(Self {
             config,
             servers,
+            process: ProcessManager::new(),
+            base_dir: PathBuf::from("servers"),
             started_at: Instant::now(),
         })
+    }
+
+    /// Overrides the base directory for server folders (default `servers`). Chainable.
+    pub fn with_base_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.base_dir = dir.into();
+        self
+    }
+
+    // ---- process lifecycle (stage 2) ----
+
+    /// The state to show for a server: the live process state if the manager knows it, else the record's state.
+    pub fn effective_state(&self, rec: &ServerRecord) -> ServerState {
+        self.process.state_if_known(&rec.id).unwrap_or(rec.state)
+    }
+
+    /// The live process state for a server id (for the console).
+    pub fn effective_state_of(&self, id: &str) -> Result<ServerState> {
+        let rec = self.server(id)?;
+        Ok(self.effective_state(rec))
+    }
+
+    /// Builds the launch recipe for a server from its config. Errors if there is neither a `launch` block nor a
+    /// core adapter yet (adapters are stage 6).
+    fn launch_for(&self, id: &ServerId) -> Result<(LaunchSpec, RestartPolicy)> {
+        let sc = self
+            .config
+            .servers
+            .get(id.as_str())
+            .ok_or_else(|| Error::UnknownServer(id.to_string()))?;
+        let lc = sc.launch.as_ref().ok_or_else(|| {
+            Error::Config(format!(
+                "{id}: нет секции launch и нет адаптера для ядра '{}' (адаптеры — Этап 6); задайте launch:",
+                sc.core
+            ))
+        })?;
+        let mut spec = LaunchSpec::new(lc.program.clone(), self.base_dir.join(id.as_str()))
+            .args(lc.args.clone());
+        spec.env = lc.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        spec.ready_marker = lc.ready_marker.clone();
+        spec.stop_command = lc.stop_command.clone();
+        spec.stop_timeout = Duration::from_secs(lc.stop_timeout_seconds.max(1));
+        let r = &lc.restart;
+        let policy = RestartPolicy {
+            enabled: r.enabled,
+            max_retries: r.max_retries,
+            backoff_initial: Duration::from_secs(r.backoff_seconds.max(1)),
+            backoff_max: Duration::from_secs(r.backoff_max_seconds.max(1)),
+            stable_after: Duration::from_secs(r.stable_after_seconds.max(1)),
+        };
+        Ok((spec, policy))
+    }
+
+    /// Starts a microserver's process. Must be called from within a Tokio runtime.
+    pub fn start_server(&mut self, id: &str) -> Result<()> {
+        let id = ServerId::new(id.to_string())?;
+        if !self.servers.contains_key(&id) {
+            return Err(Error::UnknownServer(id.to_string()));
+        }
+        let (spec, policy) = self.launch_for(&id)?;
+        std::fs::create_dir_all(&spec.work_dir)?;
+        self.process.start(id.clone(), spec, policy)?;
+        if let Some(r) = self.servers.get_mut(&id) {
+            r.state = ServerState::Starting;
+        }
+        Ok(())
+    }
+
+    /// Stops a microserver's process gracefully.
+    pub async fn stop_server(&mut self, id: &str) -> Result<()> {
+        let id = ServerId::new(id.to_string())?;
+        self.process.stop(&id).await?;
+        if let Some(r) = self.servers.get_mut(&id) {
+            r.state = ServerState::Stopped;
+        }
+        Ok(())
+    }
+
+    /// Restarts a microserver (stop then start).
+    pub async fn restart_server(&mut self, id: &str) -> Result<()> {
+        self.stop_server(id).await?;
+        self.start_server(id)
+    }
+
+    /// Sends a console line to a microserver's stdin.
+    pub async fn send_console(&self, id: &str, line: &str) -> Result<()> {
+        let id = ServerId::new(id.to_string())?;
+        self.process.send_line(&id, line.to_string()).await
+    }
+
+    /// Recent output lines of a microserver's process, if it has one.
+    pub fn recent_logs(&self, id: &str) -> Result<Vec<String>> {
+        let id = ServerId::new(id.to_string())?;
+        Ok(self.process.recent_logs(&id).unwrap_or_default())
+    }
+
+    /// Stops every live microserver (Systematic shutdown).
+    pub async fn stop_all(&self) {
+        self.process.stop_all().await;
     }
 
     /// The loaded configuration.
@@ -143,7 +248,10 @@ servers:
     fn lookup_by_virtual_port_and_auto_start() {
         let k = Kernel::new(cfg()).unwrap();
         assert_eq!(k.server_by_virtual_port(1003).unwrap().id.as_str(), "rpg");
-        let auto: Vec<_> = k.auto_start_servers().map(|r| r.id.as_str().to_string()).collect();
+        let auto: Vec<_> = k
+            .auto_start_servers()
+            .map(|r| r.id.as_str().to_string())
+            .collect();
         assert_eq!(auto, vec!["lobby", "prison"]);
     }
 
@@ -151,7 +259,10 @@ servers:
     fn reload_preserves_state_of_surviving_servers() {
         let mut k = Kernel::new(cfg()).unwrap();
         // Simulate a running lobby, then reload with a config that drops rpg and keeps lobby.
-        k.servers.get_mut(&ServerId::new("lobby").unwrap()).unwrap().state = ServerState::Running;
+        k.servers
+            .get_mut(&ServerId::new("lobby").unwrap())
+            .unwrap()
+            .state = ServerState::Running;
         let next = Config::from_yaml(
             r#"
 servers:

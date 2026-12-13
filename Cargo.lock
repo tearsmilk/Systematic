@@ -298,6 +298,16 @@ version = "0.1.0"
 dependencies = [
  "systematic-api",
  "systematic-config",
+ "systematic-process",
+ "tracing",
+]
+
+[[package]]
+name = "systematic-process"
+version = "0.1.0"
+dependencies = [
+ "systematic-api",
+ "tokio",
  "tracing",
 ]
 

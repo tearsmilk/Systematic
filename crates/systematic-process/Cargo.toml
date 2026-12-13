@@ -1,0 +1,17 @@
+[package]
+name = "systematic-process"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Systematic process manager: supervise child JVMs as OS processes (lifecycle, logs, console, restart)."
+
+[dependencies]
+systematic-api = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

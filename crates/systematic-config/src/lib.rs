@@ -130,6 +130,60 @@ pub struct ServerConfig {
     pub cpu: CpuConfig,
     #[serde(default)]
     pub memory: ServerMemory,
+    /// Optional explicit launch command. Until core adapters exist (stage 6), this is how a server is actually
+    /// started: a raw program + args + readiness/stop settings. A server with neither `launch` nor a known
+    /// adapter cannot be started yet.
+    #[serde(default)]
+    pub launch: Option<LaunchConfig>,
+}
+
+/// An explicit launch recipe for a microserver process.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LaunchConfig {
+    /// Executable, e.g. "java".
+    pub program: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Extra environment variables for the child.
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
+    /// A stdout/stderr substring meaning "ready" (e.g. "Done (" for Paper). Absent = ready at launch.
+    #[serde(default, rename = "ready-marker")]
+    pub ready_marker: Option<String>,
+    /// Console line that asks the server to stop (default "stop"). Explicit null disables (kill only).
+    #[serde(default = "default_stop_command", rename = "stop-command")]
+    pub stop_command: Option<String>,
+    #[serde(default = "default_stop_timeout", rename = "stop-timeout-seconds")]
+    pub stop_timeout_seconds: u64,
+    #[serde(default)]
+    pub restart: RestartConfig,
+}
+
+/// Auto-restart settings for a microserver.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RestartConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_max_retries", rename = "max-retries")]
+    pub max_retries: u32,
+    #[serde(default = "default_backoff", rename = "backoff-seconds")]
+    pub backoff_seconds: u64,
+    #[serde(default = "default_backoff_max", rename = "backoff-max-seconds")]
+    pub backoff_max_seconds: u64,
+    #[serde(default = "default_stable_after", rename = "stable-after-seconds")]
+    pub stable_after_seconds: u64,
+}
+
+impl Default for RestartConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_retries: default_max_retries(),
+            backoff_seconds: default_backoff(),
+            backoff_max_seconds: default_backoff_max(),
+            stable_after_seconds: default_stable_after(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -242,7 +296,11 @@ pub fn parse_size(raw: &str) -> Result<u64> {
                 'M' => 1024 * 1024,
                 'G' => 1024 * 1024 * 1024,
                 'T' => 1024u64 * 1024 * 1024 * 1024,
-                other => return Err(Error::Config(format!("unknown size suffix '{other}' in {raw:?}"))),
+                other => {
+                    return Err(Error::Config(format!(
+                        "unknown size suffix '{other}' in {raw:?}"
+                    )))
+                }
             };
             (&bytes[..bytes.len() - 1], m)
         }
@@ -277,6 +335,24 @@ fn default_cpu_mode() -> SchedulerMode {
 }
 fn default_transport() -> TransportKind {
     TransportKind::Unix
+}
+fn default_stop_command() -> Option<String> {
+    Some("stop".to_string())
+}
+fn default_stop_timeout() -> u64 {
+    30
+}
+fn default_max_retries() -> u32 {
+    5
+}
+fn default_backoff() -> u64 {
+    2
+}
+fn default_backoff_max() -> u64 {
+    60
+}
+fn default_stable_after() -> u64 {
+    60
 }
 
 #[cfg(test)]

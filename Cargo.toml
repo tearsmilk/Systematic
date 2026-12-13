@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/systematic-api",
     "crates/systematic-config",
+    "crates/systematic-process",
     "crates/systematic-kernel",
     "crates/systematic-console",
     "crates/systematic-bootstrap",
@@ -18,7 +19,7 @@ repository = "https://github.com/tearsmilk/systematic"
 
 [workspace.dependencies]
 # Async runtime and networking (stands in for Netty on the JVM side).
-tokio = { version = "1.43.0", features = ["rt-multi-thread", "macros", "io-std", "io-util", "signal", "sync", "time"] }
+tokio = { version = "1.43.0", features = ["rt-multi-thread", "macros", "io-std", "io-util", "signal", "sync", "time", "process"] }
 # Config: YAML via serde.
 serde = { version = "1.0.217", features = ["derive"] }
 serde_yaml = "0.9.34"
@@ -32,6 +33,7 @@ anyhow = "1.0.95"
 # Internal crates.
 systematic-api = { path = "crates/systematic-api" }
 systematic-config = { path = "crates/systematic-config" }
+systematic-process = { path = "crates/systematic-process" }
 systematic-kernel = { path = "crates/systematic-kernel" }
 systematic-console = { path = "crates/systematic-console" }
 

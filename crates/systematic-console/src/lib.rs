@@ -10,7 +10,7 @@
 use systematic_kernel::Kernel;
 
 /// A follow-up the caller performs after printing the response.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Action {
     /// Nothing to do.
     None,
@@ -18,6 +18,16 @@ pub enum Action {
     Stop,
     /// Re-read the config file and apply it.
     Reload,
+    /// Start a microserver's process.
+    StartServer(String),
+    /// Stop a microserver's process.
+    StopServer(String),
+    /// Restart a microserver's process.
+    RestartServer(String),
+    /// Send a console line to a microserver.
+    SendConsole(String, String),
+    /// Print a microserver's recent console output.
+    ShowConsole(String),
 }
 
 /// The result of running one command line.
@@ -29,10 +39,16 @@ pub struct Response {
 
 impl Response {
     fn lines(lines: Vec<String>) -> Self {
-        Self { lines, action: Action::None }
+        Self {
+            lines,
+            action: Action::None,
+        }
     }
     fn line(s: impl Into<String>) -> Self {
-        Self { lines: vec![s.into()], action: Action::None }
+        Self {
+            lines: vec![s.into()],
+            action: Action::None,
+        }
     }
     fn with(mut self, action: Action) -> Self {
         self.action = action;
@@ -50,16 +66,56 @@ struct CommandDoc {
 }
 
 const COMMANDS: &[CommandDoc] = &[
-    CommandDoc { name: "help", usage: "help", about: "показать список команд" },
-    CommandDoc { name: "status", usage: "status", about: "состояние ядра и микросерверов" },
-    CommandDoc { name: "stop", usage: "stop", about: "корректно остановить Systematic" },
-    CommandDoc { name: "reload", usage: "reload", about: "перечитать config.yml" },
-    CommandDoc { name: "server", usage: "server <list|info <id>|...>", about: "управление микросерверами" },
-    CommandDoc { name: "cpu", usage: "cpu <info|usage|affinity|rebalance>", about: "вычислительные ресурсы" },
-    CommandDoc { name: "memory", usage: "memory <info|usage>", about: "память" },
-    CommandDoc { name: "vp", usage: "vp <list|info <port>>", about: "виртуальные порты" },
-    CommandDoc { name: "player", usage: "player <list|transfer <uuid> <vp>>", about: "игроки" },
-    CommandDoc { name: "network", usage: "network <info|connections>", about: "сеть" },
+    CommandDoc {
+        name: "help",
+        usage: "help",
+        about: "показать список команд",
+    },
+    CommandDoc {
+        name: "status",
+        usage: "status",
+        about: "состояние ядра и микросерверов",
+    },
+    CommandDoc {
+        name: "stop",
+        usage: "stop",
+        about: "корректно остановить Systematic",
+    },
+    CommandDoc {
+        name: "reload",
+        usage: "reload",
+        about: "перечитать config.yml",
+    },
+    CommandDoc {
+        name: "server",
+        usage: "server <list|info <id>|...>",
+        about: "управление микросерверами",
+    },
+    CommandDoc {
+        name: "cpu",
+        usage: "cpu <info|usage|affinity|rebalance>",
+        about: "вычислительные ресурсы",
+    },
+    CommandDoc {
+        name: "memory",
+        usage: "memory <info|usage>",
+        about: "память",
+    },
+    CommandDoc {
+        name: "vp",
+        usage: "vp <list|info <port>>",
+        about: "виртуальные порты",
+    },
+    CommandDoc {
+        name: "player",
+        usage: "player <list|transfer <uuid> <vp>>",
+        about: "игроки",
+    },
+    CommandDoc {
+        name: "network",
+        usage: "network <info|connections>",
+        about: "сеть",
+    },
 ];
 
 /// Runs one command line against the kernel.
@@ -71,9 +127,7 @@ pub fn execute(kernel: &Kernel, line: &str) -> Response {
     match cmd {
         "help" | "?" => Response::lines(help_text()),
         "status" => Response::lines(status(kernel)),
-        "stop" | "exit" | "quit" => {
-            Response::line("Останавливаю Systematic…").with(Action::Stop)
-        }
+        "stop" | "exit" | "quit" => Response::line("Останавливаю Systematic…").with(Action::Stop),
         "reload" => Response::line("Перечитываю config.yml…").with(Action::Reload),
         "server" => server(kernel, args),
         "cpu" => cpu(kernel, args),
@@ -81,9 +135,14 @@ pub fn execute(kernel: &Kernel, line: &str) -> Response {
         "vp" => vp(kernel, args),
         "player" => player(args),
         "network" => network(kernel, args),
-        other => Response::line(format!(
-            "Неизвестная команда «{other}». Наберите help."
-        )),
+        other => Response::line(format!("Неизвестная команда «{other}». Наберите help.")),
+    }
+}
+
+fn with_id<'a>(args: &'a [&'a str], usage: &str, f: impl FnOnce(&'a str) -> Response) -> Response {
+    match args.get(1) {
+        Some(id) => f(id),
+        None => Response::line(format!("Использование: {usage}")),
     }
 }
 
@@ -118,7 +177,7 @@ fn status(kernel: &Kernel) -> Vec<String> {
             "  {:<16} {:<8} {:<7} core={} auto={}",
             r.id,
             r.virtual_port,
-            r.state.label(),
+            kernel.effective_state(r).label(),
             r.core,
             r.auto_start
         ));
@@ -135,7 +194,7 @@ fn server(kernel: &Kernel, args: &[&str]) -> Response {
                     "  {:<16} {:<8} {:<7} core={} mc={} auto={}",
                     r.id,
                     r.virtual_port,
-                    r.state.label(),
+                    kernel.effective_state(r).label(),
                     r.core,
                     r.mc_version.as_deref().unwrap_or("?"),
                     r.auto_start
@@ -150,20 +209,46 @@ fn server(kernel: &Kernel, args: &[&str]) -> Response {
             match kernel.server(id) {
                 Ok(r) => Response::lines(vec![
                     format!("Сервер {}", r.id),
-                    format!("  состояние:      {}", r.state.label()),
+                    format!("  состояние:      {}", kernel.effective_state(r).label()),
                     format!("  ядро:           {}", r.core),
                     format!("  виртуальный порт: {}", r.virtual_port),
-                    format!("  mc-версия:      {}", r.mc_version.as_deref().unwrap_or("не указана")),
+                    format!(
+                        "  mc-версия:      {}",
+                        r.mc_version.as_deref().unwrap_or("не указана")
+                    ),
                     format!("  авто-запуск:    {}", r.auto_start),
                 ]),
                 Err(e) => Response::line(format!("Ошибка: {e}")),
             }
         }
-        Some(sub @ ("create" | "start" | "stop" | "restart" | "delete" | "console" | "send")) => {
-            Response::line(format!(
-                "server {sub}: управление процессами появится на Этапе 2."
-            ))
+        Some("start") => with_id(args, "server start <id>", |id| {
+            Response::line(format!("Запускаю {id}…")).with(Action::StartServer(id.to_string()))
+        }),
+        Some("stop") => with_id(args, "server stop <id>", |id| {
+            Response::line(format!("Останавливаю {id}…")).with(Action::StopServer(id.to_string()))
+        }),
+        Some("restart") => with_id(args, "server restart <id>", |id| {
+            Response::line(format!("Перезапускаю {id}…"))
+                .with(Action::RestartServer(id.to_string()))
+        }),
+        Some("console") => with_id(args, "server console <id>", |id| {
+            Response::line(format!("Последний вывод {id}:"))
+                .with(Action::ShowConsole(id.to_string()))
+        }),
+        Some("send") => {
+            let Some(id) = args.get(1) else {
+                return Response::line("Использование: server send <id> <команда...>");
+            };
+            let line = args[2..].join(" ");
+            if line.is_empty() {
+                return Response::line("Использование: server send <id> <команда...>");
+            }
+            Response::line(format!("-> {id}: {line}"))
+                .with(Action::SendConsole(id.to_string(), line))
         }
+        Some(sub @ ("create" | "delete")) => Response::line(format!(
+            "server {sub}: создание/удаление серверов появится позже."
+        )),
         Some(other) => Response::line(format!(
             "Неизвестная подкоманда «server {other}». Наберите help."
         )),
@@ -178,7 +263,10 @@ fn cpu(kernel: &Kernel, args: &[&str]) -> Response {
                 .unwrap_or(0);
             Response::lines(vec![
                 format!("Логических процессоров: {logical}"),
-                format!("Зарезервировано под Systematic: {:?}", kernel.config().scheduler.reserved_cpus),
+                format!(
+                    "Зарезервировано под Systematic: {:?}",
+                    kernel.config().scheduler.reserved_cpus
+                ),
                 format!("Режим планировщика: {:?}", kernel.config().scheduler.mode),
                 "Топология SMT, загрузка и cgroups появятся на Этапе 3.".to_string(),
             ])
@@ -195,7 +283,12 @@ fn memory(kernel: &Kernel, args: &[&str]) -> Response {
         Some("info") | None => {
             let mut out = vec![format!(
                 "Зарезервировано под Systematic: {}",
-                kernel.config().memory.reserved.as_deref().unwrap_or("не задано")
+                kernel
+                    .config()
+                    .memory
+                    .reserved
+                    .as_deref()
+                    .unwrap_or("не задано")
             )];
             if let Some(mem) = read_meminfo() {
                 out.push(mem);
@@ -215,7 +308,12 @@ fn vp(kernel: &Kernel, args: &[&str]) -> Response {
             let mut rows: Vec<_> = kernel.servers().collect();
             rows.sort_by_key(|r| r.virtual_port.get());
             for r in rows {
-                out.push(format!("  {} -> {} ({})", r.virtual_port, r.id, r.state.label()));
+                out.push(format!(
+                    "  {} -> {} ({})",
+                    r.virtual_port,
+                    r.id,
+                    kernel.effective_state(r).label()
+                ));
             }
             Response::lines(out)
         }
@@ -224,7 +322,12 @@ fn vp(kernel: &Kernel, args: &[&str]) -> Response {
                 return Response::line("Использование: vp info <порт>");
             };
             match kernel.server_by_virtual_port(port) {
-                Some(r) => Response::line(format!("{} -> {} ({})", r.virtual_port, r.id, r.state.label())),
+                Some(r) => Response::line(format!(
+                    "{} -> {} ({})",
+                    r.virtual_port,
+                    r.id,
+                    kernel.effective_state(r).label()
+                )),
                 None => Response::line(format!("Виртуальный порт {port} не зарегистрирован.")),
             }
         }
@@ -234,7 +337,9 @@ fn vp(kernel: &Kernel, args: &[&str]) -> Response {
 
 fn player(args: &[&str]) -> Response {
     match args.first().copied() {
-        Some("list") | None => Response::line("player list: игроки появятся на Этапе 5 (шлюз Minecraft)."),
+        Some("list") | None => {
+            Response::line("player list: игроки появятся на Этапе 5 (шлюз Minecraft).")
+        }
         Some("transfer") => Response::line("player transfer: переходы появятся на Этапе 7."),
         Some(other) => Response::line(format!("Неизвестная подкоманда «player {other}».")),
     }
@@ -247,13 +352,18 @@ fn network(kernel: &Kernel, args: &[&str]) -> Response {
             Response::lines(vec![
                 format!("Публичный адрес: {}:{}", n.bind, n.port),
                 format!("online-mode: {}", n.online_mode),
-                format!("Транспорт к бэкендам: {:?} (fallback TCP: {})",
+                format!(
+                    "Транспорт к бэкендам: {:?} (fallback TCP: {})",
                     kernel.config().transport.preferred,
-                    kernel.config().transport.allow_local_tcp_fallback),
-                "Виртуальная сеть и ICP появятся на Этапе 4; шлюз Minecraft — на Этапе 5.".to_string(),
+                    kernel.config().transport.allow_local_tcp_fallback
+                ),
+                "Виртуальная сеть и ICP появятся на Этапе 4; шлюз Minecraft — на Этапе 5."
+                    .to_string(),
             ])
         }
-        Some("connections") => Response::line("network connections: соединения появятся на Этапе 5."),
+        Some("connections") => {
+            Response::line("network connections: соединения появятся на Этапе 5.")
+        }
         Some(other) => Response::line(format!("Неизвестная подкоманда «network {other}».")),
     }
 }
@@ -304,7 +414,11 @@ servers:
     fn help_lists_every_command() {
         let r = execute(&kernel(), "help");
         for c in COMMANDS {
-            assert!(r.lines.iter().any(|l| l.contains(c.name)), "help missing {}", c.name);
+            assert!(
+                r.lines.iter().any(|l| l.contains(c.name)),
+                "help missing {}",
+                c.name
+            );
         }
     }
 
@@ -337,9 +451,35 @@ servers:
     #[test]
     fn unimplemented_commands_are_honest() {
         let k = kernel();
-        assert!(execute(&k, "server start lobby").lines[0].contains("Этап"));
         assert!(execute(&k, "player transfer x 1001").lines[0].contains("Этап"));
         assert!(execute(&k, "cpu rebalance").lines[0].contains("Этап"));
+    }
+
+    #[test]
+    fn server_process_commands_return_actions() {
+        let k = kernel();
+        assert_eq!(
+            execute(&k, "server start lobby").action,
+            Action::StartServer("lobby".into())
+        );
+        assert_eq!(
+            execute(&k, "server stop lobby").action,
+            Action::StopServer("lobby".into())
+        );
+        assert_eq!(
+            execute(&k, "server restart lobby").action,
+            Action::RestartServer("lobby".into())
+        );
+        assert_eq!(
+            execute(&k, "server send lobby say hi").action,
+            Action::SendConsole("lobby".into(), "say hi".into())
+        );
+        assert_eq!(
+            execute(&k, "server console lobby").action,
+            Action::ShowConsole("lobby".into())
+        );
+        // Missing id -> usage, no action.
+        assert_eq!(execute(&k, "server start").action, Action::None);
     }
 
     #[test]

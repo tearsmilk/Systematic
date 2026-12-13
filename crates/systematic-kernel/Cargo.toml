@@ -11,4 +11,5 @@ description = "The Systematic kernel: lifecycle and the registry of microservers
 [dependencies]
 systematic-api = { workspace = true }
 systematic-config = { workspace = true }
+systematic-process = { workspace = true }
 tracing = { workspace = true }

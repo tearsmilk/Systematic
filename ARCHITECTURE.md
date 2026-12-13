@@ -91,7 +91,7 @@ forwarding (передача UUID/скина), KeepAlive, Disconnect и пере
 ## Этапы
 
 1. **Фундамент** — workspace, bootstrap, конфиг, логирование, консоль, жизненный цикл. ← готово.
-2. Process Manager — запуск дочерних JVM, захват stdout/stderr, консоль, изоляция, перезапуск.
+2. **Process Manager** — запуск дочерних JVM как процессов ОС, захват stdout/stderr, команды в консоль, авто-перезапуск с backoff, корректная остановка. ← готово.
 3. CPU Scheduler, affinity, cgroups v2, Memory Manager, мониторинг.
 4. Virtual Network, Internal Transport, ICP, регистрация, heartbeat.
 5. Minecraft Gateway — свой протокол, авторизация, сессии, лимбо, вход ванильного клиента.

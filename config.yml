@@ -27,6 +27,15 @@ servers:
     auto-start: true
     mc-version: "1.21.4"
     accepts: "1.8-1.21.4"   # есть ViaVersion на бэкенде → диапазон; иначе только нативная версия
+    # До появления адаптеров ядер (Этап 6) сервер запускается явной секцией launch.
+    # Пример для реального Paper (положите server.jar в servers/lobby/):
+    # launch:
+    #   program: "java"
+    #   args: ["-Xms1G", "-Xmx2G", "-jar", "server.jar", "nogui"]
+    #   ready-marker: "Done ("
+    #   stop-command: "stop"
+    #   stop-timeout-seconds: 30
+    #   restart: { enabled: true, max-retries: 5, backoff-seconds: 2 }
     cpu:
       mode: static
       affinity: [2, 3]

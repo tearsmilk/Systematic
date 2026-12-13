@@ -29,8 +29,16 @@ async fn main() -> anyhow::Result<()> {
         "Systematic запущен (config: {})",
         config_path.display()
     );
-    for r in kernel.auto_start_servers() {
-        info!("авто-запуск при Этапе 2: {} ({}, {})", r.id, r.core, r.virtual_port);
+    // Auto-start the servers marked auto-start (stage 2: real child processes).
+    let auto: Vec<String> = kernel
+        .auto_start_servers()
+        .map(|r| r.id.as_str().to_string())
+        .collect();
+    for id in &auto {
+        match kernel.start_server(id) {
+            Ok(()) => info!("авто-запуск: {id}"),
+            Err(e) => warn!("авто-запуск {id} пропущен: {e}"),
+        }
     }
     info!("Введите help для списка команд. stop или Ctrl-C — остановка.");
 
@@ -107,11 +115,45 @@ async fn run_console(kernel: &mut Kernel, config_path: &PathBuf) -> anyhow::Resu
                     Action::Stop => break,
                     Action::Reload => reload(kernel, config_path, &mut stdout).await,
                     Action::None => {}
+                    Action::StartServer(id) => {
+                        if let Err(e) = kernel.start_server(&id) {
+                            let _ = stdout.write_all(format!("Ошибка: {e}\n").as_bytes()).await;
+                        }
+                    }
+                    Action::StopServer(id) => {
+                        if let Err(e) = kernel.stop_server(&id).await {
+                            let _ = stdout.write_all(format!("Ошибка: {e}\n").as_bytes()).await;
+                        }
+                    }
+                    Action::RestartServer(id) => {
+                        if let Err(e) = kernel.restart_server(&id).await {
+                            let _ = stdout.write_all(format!("Ошибка: {e}\n").as_bytes()).await;
+                        }
+                    }
+                    Action::SendConsole(id, line) => {
+                        if let Err(e) = kernel.send_console(&id, &line).await {
+                            let _ = stdout.write_all(format!("Ошибка: {e}\n").as_bytes()).await;
+                        }
+                    }
+                    Action::ShowConsole(id) => {
+                        match kernel.recent_logs(&id) {
+                            Ok(lines) if !lines.is_empty() => {
+                                for l in lines {
+                                    let _ = stdout.write_all(l.as_bytes()).await;
+                                    let _ = stdout.write_all(b"\n").await;
+                                }
+                            }
+                            Ok(_) => { let _ = stdout.write_all("(вывода пока нет)\n".as_bytes()).await; }
+                            Err(e) => { let _ = stdout.write_all(format!("Ошибка: {e}\n").as_bytes()).await; }
+                        }
+                    }
                 }
                 prompt(&mut stdout).await;
             }
         }
     }
+    info!("Останавливаю микросерверы…");
+    kernel.stop_all().await;
     Ok(())
 }
 
@@ -121,12 +163,16 @@ async fn reload(kernel: &mut Kernel, config_path: &PathBuf, stdout: &mut tokio::
             Ok(n) => info!("Конфиг перечитан: {n} микросерверов."),
             Err(e) => {
                 error!("reload: {e}");
-                let _ = stdout.write_all(format!("Ошибка reload: {e}\n").as_bytes()).await;
+                let _ = stdout
+                    .write_all(format!("Ошибка reload: {e}\n").as_bytes())
+                    .await;
             }
         },
         Err(e) => {
             error!("reload: {e}");
-            let _ = stdout.write_all(format!("Ошибка чтения конфига: {e}\n").as_bytes()).await;
+            let _ = stdout
+                .write_all(format!("Ошибка чтения конфига: {e}\n").as_bytes())
+                .await;
         }
     }
 }
