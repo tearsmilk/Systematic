@@ -92,7 +92,7 @@ forwarding (передача UUID/скина), KeepAlive, Disconnect и пере
 
 1. **Фундамент** — workspace, bootstrap, конфиг, логирование, консоль, жизненный цикл. ← готово.
 2. **Process Manager** — запуск дочерних JVM как процессов ОС, захват stdout/stderr, команды в консоль, авто-перезапуск с backoff, корректная остановка. ← готово.
-3. CPU Scheduler, affinity, cgroups v2, Memory Manager, мониторинг.
+3. **CPU Scheduler + Memory Manager** — топология (ядра/SMT), загрузка (/proc/stat), планы static/dynamic/exclusive/shared/auto, affinity через `taskset`, cgroups v2 (best-effort, деградация без прав), системная/RSS память, допуск по памяти при старте, Xms/Xmx и GC-флаги. ← готово (cgroups в этом контейнере недоступны — деградация).
 4. Virtual Network, Internal Transport, ICP, регистрация, heartbeat.
 5. Minecraft Gateway — свой протокол, авторизация, сессии, лимбо, вход ванильного клиента.
 6. Адаптеры — Paper, Folia, Fabric, проверка совместимости.

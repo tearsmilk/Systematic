@@ -7,7 +7,11 @@
 //!
 //! Parsing and dispatch are pure and synchronous, so the whole command surface is unit-tested without a terminal.
 
+use std::collections::BTreeSet;
+
 use systematic_kernel::Kernel;
+use systematic_memory::human_bytes;
+use systematic_scheduler::affinity::cpu_list;
 
 /// A follow-up the caller performs after printing the response.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -258,45 +262,155 @@ fn server(kernel: &Kernel, args: &[&str]) -> Response {
 fn cpu(kernel: &Kernel, args: &[&str]) -> Response {
     match args.first().copied() {
         Some("info") | None => {
-            let logical = std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(0);
-            Response::lines(vec![
-                format!("Логических процессоров: {logical}"),
+            let topo = kernel.topology();
+            let mut out = vec![
+                format!(
+                    "Процессоры: {} логических, {} физических, SMT: {}",
+                    topo.logical,
+                    topo.physical,
+                    if topo.is_smt() { "да" } else { "нет" }
+                ),
                 format!(
                     "Зарезервировано под Systematic: {:?}",
-                    kernel.config().scheduler.reserved_cpus
+                    kernel.reserved_cpus()
                 ),
                 format!("Режим планировщика: {:?}", kernel.config().scheduler.mode),
-                "Топология SMT, загрузка и cgroups появятся на Этапе 3.".to_string(),
-            ])
+                "План распределения ядер по серверам:".to_string(),
+            ];
+            let plan = kernel.cpu_plan();
+            for (name, cpus) in &plan.assignments {
+                out.push(format!("  {name:<16} CPU [{}]", cpu_list(cpus)));
+            }
+            for w in &plan.warnings {
+                out.push(format!("  ⚠ {w}"));
+            }
+            Response::lines(out)
         }
-        Some(sub @ ("usage" | "affinity" | "rebalance")) => {
-            Response::line(format!("cpu {sub}: планировщик CPU появится на Этапе 3."))
+        Some("usage") => match kernel.sample_cpu_usage() {
+            Some(u) => {
+                let mut out = vec![format!("Загрузка CPU: {:.0}% (всего)", u.total * 100.0)];
+                for (i, v) in u.per_cpu.iter().enumerate() {
+                    out.push(format!("  cpu{i}: {:.0}%", v * 100.0));
+                }
+                Response::lines(out)
+            }
+            None => Response::line("Загрузка CPU недоступна на этой ОС."),
+        },
+        Some("affinity") => {
+            // `cpu affinity` — показать план; `cpu affinity <id> <cpus>` — задать на лету.
+            if let (Some(id), Some(list)) = (args.get(1), args.get(2)) {
+                let cpus = parse_cpu_list(list);
+                if cpus.is_empty() {
+                    return Response::line(
+                        "Неверный список CPU. Пример: cpu affinity prison 4,5,6-7",
+                    );
+                }
+                return match kernel.set_affinity(id, &cpus) {
+                    Ok(()) => Response::line(format!("{id}: привязан к CPU [{}]", cpu_list(&cpus))),
+                    Err(e) => Response::line(format!("Ошибка: {e}")),
+                };
+            }
+            let plan = kernel.cpu_plan();
+            let mut out = vec!["Привязка CPU (план):".to_string()];
+            for (name, cpus) in &plan.assignments {
+                let pid = kernel
+                    .server_pid(name)
+                    .map(|p| p.to_string())
+                    .unwrap_or_else(|| "—".into());
+                out.push(format!("  {name:<16} CPU [{}]  pid={pid}", cpu_list(cpus)));
+            }
+            Response::lines(out)
         }
+        Some("rebalance") => Response::lines(kernel.rebalance()),
         Some(other) => Response::line(format!("Неизвестная подкоманда «cpu {other}».")),
     }
+}
+
+/// Parses a CPU list like "2,3,4-7" into a set.
+fn parse_cpu_list(raw: &str) -> BTreeSet<usize> {
+    let mut set = BTreeSet::new();
+    for part in raw.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        if let Some((a, b)) = part.split_once('-') {
+            if let (Ok(a), Ok(b)) = (a.trim().parse::<usize>(), b.trim().parse::<usize>()) {
+                for c in a..=b {
+                    set.insert(c);
+                }
+            }
+        } else if let Ok(c) = part.parse::<usize>() {
+            set.insert(c);
+        }
+    }
+    set
 }
 
 fn memory(kernel: &Kernel, args: &[&str]) -> Response {
     match args.first().copied() {
         Some("info") | None => {
-            let mut out = vec![format!(
-                "Зарезервировано под Systematic: {}",
-                kernel
-                    .config()
-                    .memory
-                    .reserved
-                    .as_deref()
-                    .unwrap_or("не задано")
-            )];
-            if let Some(mem) = read_meminfo() {
-                out.push(mem);
+            let mut out = Vec::new();
+            match kernel.system_memory() {
+                Some(sm) => out.push(format!(
+                    "Память системы: всего {}, доступно {}",
+                    human_bytes(sm.total),
+                    human_bytes(sm.available)
+                )),
+                None => out.push("Память системы: недоступно на этой ОС.".to_string()),
             }
-            out.push("Мониторинг Heap/RSS появится на Этапе 3.".to_string());
+            out.push(format!(
+                "Зарезервировано под Systematic: {}",
+                human_bytes(kernel.reserved_bytes())
+            ));
+            out.push("Лимиты серверов (min/max):".to_string());
+            for r in kernel.servers() {
+                let min = kernel
+                    .config()
+                    .servers
+                    .get(r.id.as_str())
+                    .and_then(|s| s.memory.min.clone())
+                    .unwrap_or_else(|| "—".into());
+                let max = kernel
+                    .config()
+                    .servers
+                    .get(r.id.as_str())
+                    .and_then(|s| s.memory.max.clone())
+                    .unwrap_or_else(|| "—".into());
+                out.push(format!("  {:<16} Xms {min}  Xmx {max}", r.id));
+            }
             Response::lines(out)
         }
-        Some("usage") => Response::line("memory usage: мониторинг появится на Этапе 3."),
+        Some("usage") => {
+            let mut out = Vec::new();
+            if let Some(sm) = kernel.system_memory() {
+                out.push(format!(
+                    "Память системы: доступно {} из {}",
+                    human_bytes(sm.available),
+                    human_bytes(sm.total)
+                ));
+            }
+            out.push("RSS процессов серверов:".to_string());
+            let mut any = false;
+            for r in kernel.servers() {
+                if let Some(rss) = kernel.server_rss(r.id.as_str()) {
+                    any = true;
+                    let xmx = kernel
+                        .server_xmx_bytes(r.id.as_str())
+                        .map(human_bytes)
+                        .unwrap_or_else(|| "—".into());
+                    out.push(format!(
+                        "  {:<16} RSS {}  (Xmx {xmx})",
+                        r.id,
+                        human_bytes(rss)
+                    ));
+                }
+            }
+            if !any {
+                out.push("  (нет запущенных серверов)".to_string());
+            }
+            Response::lines(out)
+        }
         Some(other) => Response::line(format!("Неизвестная подкоманда «memory {other}».")),
     }
 }
@@ -368,29 +482,6 @@ fn network(kernel: &Kernel, args: &[&str]) -> Response {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
-fn read_meminfo() -> Option<String> {
-    None
-}
-
-#[cfg(target_os = "linux")]
-fn read_meminfo() -> Option<String> {
-    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
-    let field = |key: &str| -> Option<u64> {
-        text.lines()
-            .find(|l| l.starts_with(key))
-            .and_then(|l| l.split_whitespace().nth(1))
-            .and_then(|v| v.parse::<u64>().ok())
-    };
-    let total = field("MemTotal:")?;
-    let avail = field("MemAvailable:").unwrap_or(0);
-    Some(format!(
-        "Память системы: всего {} МиБ, доступно {} МиБ",
-        total / 1024,
-        avail / 1024
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -452,7 +543,6 @@ servers:
     fn unimplemented_commands_are_honest() {
         let k = kernel();
         assert!(execute(&k, "player transfer x 1001").lines[0].contains("Этап"));
-        assert!(execute(&k, "cpu rebalance").lines[0].contains("Этап"));
     }
 
     #[test]

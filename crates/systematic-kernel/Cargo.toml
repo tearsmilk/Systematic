@@ -12,4 +12,6 @@ description = "The Systematic kernel: lifecycle and the registry of microservers
 systematic-api = { workspace = true }
 systematic-config = { workspace = true }
 systematic-process = { workspace = true }
+systematic-scheduler = { workspace = true }
+systematic-memory = { workspace = true }
 tracing = { workspace = true }

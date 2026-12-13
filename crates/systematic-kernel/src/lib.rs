@@ -7,13 +7,18 @@
 //!
 //! It holds no async state yet; it is a plain, synchronous core that the bootstrap drives.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use systematic_api::{Error, Result, ServerId, ServerState, VirtualPort};
 use systematic_config::{Config, ServerConfig};
+use systematic_memory as mem;
 use systematic_process::{LaunchSpec, ProcessManager, RestartPolicy};
+use systematic_scheduler::affinity;
+use systematic_scheduler::load::Utilization;
+use systematic_scheduler::plan::{plan as cpu_plan, CpuMode, Plan, ServerCpuRequest};
+use systematic_scheduler::topology::CpuTopology;
 
 /// A live view of one microserver the kernel knows about.
 #[derive(Clone, Debug)]
@@ -33,6 +38,8 @@ pub struct Kernel {
     process: ProcessManager,
     /// Base directory holding each microserver's folder (`servers/<id>`).
     base_dir: PathBuf,
+    topology: CpuTopology,
+    reserved: BTreeSet<usize>,
     started_at: Instant,
 }
 
@@ -44,11 +51,14 @@ impl Kernel {
             let id = ServerId::new(name.clone())?;
             servers.insert(id.clone(), record_from_config(id, sc));
         }
+        let reserved: BTreeSet<usize> = config.scheduler.reserved_cpus.iter().copied().collect();
         Ok(Self {
             config,
             servers,
             process: ProcessManager::new(),
             base_dir: PathBuf::from("servers"),
+            topology: CpuTopology::detect(),
+            reserved,
             started_at: Instant::now(),
         })
     }
@@ -109,13 +119,211 @@ impl Kernel {
         if !self.servers.contains_key(&id) {
             return Err(Error::UnknownServer(id.to_string()));
         }
-        let (spec, policy) = self.launch_for(&id)?;
+        // Memory admission: refuse to start if there is not enough free RAM (reserve + already-running Xmx + this).
+        self.check_memory_admission(&id)?;
+
+        let (mut spec, policy) = self.launch_for(&id)?;
         std::fs::create_dir_all(&spec.work_dir)?;
+
+        // CPU affinity: wrap the launch in `taskset -c <cpus>` so the JVM and its threads start pinned.
+        let cpus = self
+            .cpu_plan()
+            .assignments
+            .get(id.as_str())
+            .cloned()
+            .unwrap_or_default();
+        if !cpus.is_empty() && affinity::taskset_available() {
+            let prefix = affinity::launch_prefix(&cpus); // ["taskset","-c","2,3"]
+            if let Some((program, rest)) = prefix.split_first() {
+                let mut args: Vec<String> = rest.to_vec();
+                args.push(spec.program.clone());
+                args.extend(spec.args.clone());
+                spec.program = program.clone();
+                spec.args = args;
+            }
+        }
+
         self.process.start(id.clone(), spec, policy)?;
         if let Some(r) = self.servers.get_mut(&id) {
             r.state = ServerState::Starting;
         }
+        // Backup: also apply affinity to the live PID (covers any threads not covered by the launch wrap).
+        if !cpus.is_empty() && affinity::taskset_available() {
+            if let Some(pid) = self.process.handle(&id).and_then(|h| h.pid()) {
+                let _ = affinity::apply_to_pid(pid, &cpus);
+            }
+        }
         Ok(())
+    }
+
+    // ---- CPU scheduler (stage 3) ----
+
+    /// The detected CPU topology.
+    pub fn topology(&self) -> &CpuTopology {
+        &self.topology
+    }
+
+    /// The CPUs reserved for Systematic itself.
+    pub fn reserved_cpus(&self) -> &BTreeSet<usize> {
+        &self.reserved
+    }
+
+    /// Builds the per-server CPU requests from config.
+    fn cpu_requests(&self) -> Vec<ServerCpuRequest> {
+        self.config
+            .servers
+            .iter()
+            .map(|(name, sc)| ServerCpuRequest {
+                id: name.clone(),
+                mode: map_mode(sc.cpu.mode),
+                affinity: sc.cpu.affinity.clone(),
+                min_cpus: sc.cpu.min_cpus,
+                max_cpus: sc.cpu.max_cpus,
+                core_kind: sc.core.clone(),
+                priority: 0,
+            })
+            .collect()
+    }
+
+    /// The current CPU assignment plan for all servers.
+    pub fn cpu_plan(&self) -> Plan {
+        cpu_plan(&self.topology, &self.reserved, &self.cpu_requests())
+    }
+
+    /// Samples CPU utilization over a short window (blocking ~150ms; None off Linux).
+    pub fn sample_cpu_usage(&self) -> Option<Utilization> {
+        let a = systematic_scheduler::load::read_proc_stat().ok()?;
+        std::thread::sleep(Duration::from_millis(150));
+        let b = systematic_scheduler::load::read_proc_stat().ok()?;
+        Some(systematic_scheduler::load::utilization(&a, &b))
+    }
+
+    /// The live PID of a server's process, if running.
+    pub fn server_pid(&self, id: &str) -> Option<u32> {
+        let id = ServerId::new(id.to_string()).ok()?;
+        self.process.handle(&id).and_then(|h| h.pid())
+    }
+
+    /// Re-applies the current plan's affinity to every running server. Returns per-server result lines.
+    pub fn rebalance(&self) -> Vec<String> {
+        let plan = self.cpu_plan();
+        let mut out = Vec::new();
+        for w in &plan.warnings {
+            out.push(format!("предупреждение планировщика: {w}"));
+        }
+        for (name, cpus) in &plan.assignments {
+            let id = match ServerId::new(name.clone()) {
+                Ok(i) => i,
+                Err(_) => continue,
+            };
+            let pid = self.process.handle(&id).and_then(|h| h.pid());
+            match pid {
+                Some(pid) if !cpus.is_empty() && affinity::taskset_available() => {
+                    match affinity::apply_to_pid(pid, cpus) {
+                        Ok(()) => out.push(format!(
+                            "{name}: привязан к CPU [{}]",
+                            affinity::cpu_list(cpus)
+                        )),
+                        Err(e) => out.push(format!("{name}: не удалось привязать: {e}")),
+                    }
+                }
+                Some(_) => out.push(format!("{name}: пропущен (нет taskset или пустой набор)")),
+                None => {}
+            }
+        }
+        if out.is_empty() {
+            out.push("нет запущенных серверов для перебалансировки".to_string());
+        }
+        out
+    }
+
+    /// Sets a running server's CPU affinity now (API/console override).
+    pub fn set_affinity(&self, id: &str, cpus: &BTreeSet<usize>) -> Result<()> {
+        let id = ServerId::new(id.to_string())?;
+        let pid = self
+            .process
+            .handle(&id)
+            .and_then(|h| h.pid())
+            .ok_or_else(|| Error::Config(format!("{id} не запущен")))?;
+        affinity::apply_to_pid(pid, cpus)
+    }
+
+    // ---- Memory manager (stage 3) ----
+
+    /// System memory, if readable.
+    pub fn system_memory(&self) -> Option<mem::SystemMemory> {
+        mem::read_system_memory()
+    }
+
+    /// Bytes reserved for Systematic (config memory.reserved), or 0.
+    pub fn reserved_bytes(&self) -> u64 {
+        self.config
+            .memory
+            .reserved
+            .as_deref()
+            .and_then(|s| systematic_config::parse_size(s).ok())
+            .unwrap_or(0)
+    }
+
+    /// A server's configured Xmx in bytes, if set.
+    pub fn server_xmx_bytes(&self, id: &str) -> Option<u64> {
+        let sc = self.config.servers.get(id)?;
+        sc.memory
+            .max
+            .as_deref()
+            .and_then(|s| systematic_config::parse_size(s).ok())
+    }
+
+    /// Resident memory (RSS) of a server's process, if running.
+    pub fn server_rss(&self, id: &str) -> Option<u64> {
+        let pid = self.server_pid(id)?;
+        mem::process_rss(pid)
+    }
+
+    /// Sum of configured Xmx of all currently-live servers (for admission accounting).
+    fn committed_xmx(&self) -> u64 {
+        self.servers
+            .values()
+            .filter(|r| {
+                self.process
+                    .state_if_known(&r.id)
+                    .map(|s| s.is_live())
+                    .unwrap_or(false)
+            })
+            .filter_map(|r| self.server_xmx_bytes(r.id.as_str()))
+            .sum()
+    }
+
+    /// Refuses to start a server when free RAM cannot cover reserve + running Xmx + this server's Xmx + headroom.
+    fn check_memory_admission(&self, id: &ServerId) -> Result<()> {
+        let Some(request_xmx) = self.server_xmx_bytes(id.as_str()) else {
+            return Ok(()); // no Xmx configured — nothing to admit against
+        };
+        let Some(sysmem) = self.system_memory() else {
+            return Ok(()); // cannot read system memory (non-Linux) — do not block
+        };
+        let reserved = self.reserved_bytes();
+        let others = self.committed_xmx();
+        let headroom = (request_xmx / 4).max(512 * 1024 * 1024);
+        let effective_available = sysmem
+            .available
+            .saturating_sub(reserved.saturating_add(others));
+        let req = mem::AdmissionRequest {
+            reserved,
+            others_committed_xmx: others,
+            request_xmx,
+            headroom,
+        };
+        match mem::admit(effective_available, &req) {
+            mem::Admission::Ok => Ok(()),
+            mem::Admission::Insufficient { need, available } => Err(Error::Config(format!(
+                "{id}: недостаточно памяти для запуска — нужно ~{}, свободно ~{} (резерв {}, уже занято Xmx {})",
+                mem::human_bytes(need),
+                mem::human_bytes(available),
+                mem::human_bytes(reserved),
+                mem::human_bytes(others),
+            ))),
+        }
     }
 
     /// Stops a microserver's process gracefully.
@@ -205,6 +413,17 @@ impl Kernel {
         self.servers = next;
         self.config = config;
         Ok(self.servers.len())
+    }
+}
+
+fn map_mode(m: systematic_config::SchedulerMode) -> CpuMode {
+    use systematic_config::SchedulerMode as S;
+    match m {
+        S::Static => CpuMode::Static,
+        S::Dynamic => CpuMode::Dynamic,
+        S::Exclusive => CpuMode::Exclusive,
+        S::Shared => CpuMode::Shared,
+        S::Auto => CpuMode::Auto,
     }
 }
 

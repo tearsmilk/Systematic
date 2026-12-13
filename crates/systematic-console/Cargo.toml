@@ -11,6 +11,8 @@ description = "Systematic's interactive management console: command parsing and 
 [dependencies]
 systematic-api = { workspace = true }
 systematic-kernel = { workspace = true }
+systematic-scheduler = { workspace = true }
+systematic-memory = { workspace = true }
 
 [dev-dependencies]
 systematic-config = { workspace = true }

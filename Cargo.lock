@@ -290,6 +290,8 @@ dependencies = [
  "systematic-api",
  "systematic-config",
  "systematic-kernel",
+ "systematic-memory",
+ "systematic-scheduler",
 ]
 
 [[package]]
@@ -298,7 +300,9 @@ version = "0.1.0"
 dependencies = [
  "systematic-api",
  "systematic-config",
+ "systematic-memory",
  "systematic-process",
+ "systematic-scheduler",
  "tracing",
 ]
 
@@ -327,7 +331,6 @@ version = "0.1.0"
 dependencies = [
  "systematic-api",
  "thiserror",
- "tokio",
  "tracing",
 ]
 
