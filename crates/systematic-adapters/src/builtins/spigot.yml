@@ -1,0 +1,28 @@
+# Встроенный адаптер: Spigot.
+# ПРОВИЗОРНО: значения-заготовки; ядро поддержано только после интеграционного теста.
+name: spigot
+family: bukkit
+program: java
+gc: g1
+jar: server.jar
+program_args: ["-jar", "{jar}", "nogui"]
+ready_marker: "Done ("
+stop_command: stop
+stop_timeout_seconds: 30
+online_mode: false
+# BungeeCord-стиль форвардинга (провизорно).
+forwarding: bungeecord
+vanilla_compatible: true
+config_files:
+  - path: server.properties
+    format: properties
+    set:
+      server-port: "{port}"
+      online-mode: "false"
+      server-ip: "127.0.0.1"
+  - path: spigot.yml
+    format: yaml
+    template: |
+      # ПРОВИЗОРНО: включение BungeeCord-форвардинга на стороне ядра.
+      settings:
+        bungeecord: true

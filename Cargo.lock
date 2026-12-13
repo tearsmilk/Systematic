@@ -392,6 +392,7 @@ dependencies = [
 name = "systematic-kernel"
 version = "0.1.0"
 dependencies = [
+ "systematic-adapters",
  "systematic-api",
  "systematic-config",
  "systematic-gateway",

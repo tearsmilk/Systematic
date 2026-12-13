@@ -1,0 +1,25 @@
+# Встроенный адаптер: ванильный сервер Mojang.
+# ПРОВИЗОРНО: значения-заготовки; ядро считается поддержанным только после
+# реального интеграционного теста с настоящим jar и живым клиентом.
+name: vanilla
+family: vanilla
+program: java
+gc: g1
+jar: server.jar
+program_args: ["-jar", "{jar}", "nogui"]
+ready_marker: "Done ("
+stop_command: stop
+stop_timeout_seconds: 30
+online_mode: false
+# Ванилла не умеет proxy-forwarding (нет BungeeCord/Velocity). За прокси это
+# значит, что идентичность игрока (UUID/скин) прокинуть штатно нельзя —
+# forwarding здесь "none", online-mode отключается, аутентификацию держит прокси.
+forwarding: none
+vanilla_compatible: true
+config_files:
+  - path: server.properties
+    format: properties
+    set:
+      server-port: "{port}"
+      online-mode: "false"
+      server-ip: "127.0.0.1"

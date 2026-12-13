@@ -18,6 +18,7 @@ systematic-transport = { workspace = true }
 systematic-ipc = { workspace = true }
 systematic-virtual-network = { workspace = true }
 systematic-gateway = { workspace = true }
+systematic-adapters = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 

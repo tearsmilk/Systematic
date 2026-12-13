@@ -14,6 +14,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use std::path::Path;
+use systematic_adapters as adapters;
 use systematic_api::{Error, Result, ServerId, ServerState, VirtualPort};
 use systematic_config::{Config, ServerConfig};
 use systematic_gateway::{Gateway, GatewayConfig, SessionsHandle};
@@ -207,39 +209,92 @@ impl Kernel {
             .servers
             .get(id.as_str())
             .ok_or_else(|| Error::UnknownServer(id.to_string()))?;
-        let lc = sc.launch.as_ref().ok_or_else(|| {
+        let server_dir = self.base_dir.join(id.as_str());
+
+        // Path A: an explicit `launch` block in config takes precedence.
+        if let Some(lc) = sc.launch.as_ref() {
+            let mut spec = LaunchSpec::new(lc.program.clone(), server_dir).args(lc.args.clone());
+            spec.env = lc.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            spec.ready_marker = lc.ready_marker.clone();
+            spec.stop_command = lc.stop_command.clone();
+            spec.stop_timeout = Duration::from_secs(lc.stop_timeout_seconds.max(1));
+            self.inject_icp_env(id, &mut spec.env);
+            let r = &lc.restart;
+            let policy = RestartPolicy {
+                enabled: r.enabled,
+                max_retries: r.max_retries,
+                backoff_initial: Duration::from_secs(r.backoff_seconds.max(1)),
+                backoff_max: Duration::from_secs(r.backoff_max_seconds.max(1)),
+                stable_after: Duration::from_secs(r.stable_after_seconds.max(1)),
+            };
+            return Ok((spec, policy));
+        }
+
+        // Path B: resolve a core adapter (built-in or adapters/<core>.yml) and build the launch from it.
+        let spec_def = adapters::resolve(&sc.core, Path::new("adapters")).map_err(|_| {
             Error::Config(format!(
-                "{id}: нет секции launch и нет адаптера для ядра '{}' (адаптеры — Этап 6); задайте launch:",
-                sc.core
+                "{id}: неизвестное ядро '{}'; добавьте adapters/{}.yml или секцию launch:",
+                sc.core, sc.core
             ))
         })?;
-        let mut spec = LaunchSpec::new(lc.program.clone(), self.base_dir.join(id.as_str()))
-            .args(lc.args.clone());
-        spec.env = lc.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-        spec.ready_marker = lc.ready_marker.clone();
-        spec.stop_command = lc.stop_command.clone();
-        spec.stop_timeout = Duration::from_secs(lc.stop_timeout_seconds.max(1));
-        // Pass the ICP endpoint, the server's auth token and name to the child, so a core adapter (stage 6) can
-        // connect back over ICP. Unmodified cores ignore these.
-        spec.env
-            .push(("SYSTEMATIC_SERVER".to_string(), id.as_str().to_string()));
+        std::fs::create_dir_all(&server_dir)?;
+        let ctx = adapters::LaunchContext {
+            server_name: id.as_str().to_string(),
+            server_dir: server_dir.clone(),
+            xms: sc
+                .memory
+                .min
+                .as_deref()
+                .and_then(|s| systematic_config::parse_size(s).ok()),
+            xmx: sc
+                .memory
+                .max
+                .as_deref()
+                .and_then(|s| systematic_config::parse_size(s).ok()),
+            backend_port: self.backend_port(id.as_str()),
+            forwarding_secret: self.tokens.get(id).cloned().unwrap_or_default(),
+            icp_endpoint: self.icp_endpoint(),
+            icp_token: self.tokens.get(id).cloned(),
+        };
+        let plan = adapters::build_plan(&spec_def, &ctx);
+        adapters::write_files(&plan, &server_dir)
+            .map_err(|e| Error::Config(format!("{id}: подготовка конфигов: {e}")))?;
+        let mut spec = LaunchSpec::new(plan.program, server_dir).args(plan.args);
+        spec.env = plan.env;
+        spec.ready_marker = plan.ready_marker;
+        spec.stop_command = plan.stop_command;
+        spec.stop_timeout = Duration::from_secs(plan.stop_timeout_seconds.max(1));
+        self.inject_icp_env(id, &mut spec.env);
+        Ok((spec, RestartPolicy::default()))
+    }
+
+    /// A stable, unique loopback port for a server's backend (where the gateway will connect in stage 7).
+    fn backend_port(&self, id: &str) -> u16 {
+        let idx = self
+            .config
+            .servers
+            .keys()
+            .position(|k| k == id)
+            .unwrap_or(0) as u16;
+        30000u16.saturating_add(idx)
+    }
+
+    /// Adds SYSTEMATIC_ICP / _TOKEN / _SERVER to a child's env (idempotent-ish; adapters may already add some).
+    fn inject_icp_env(&self, id: &ServerId, env: &mut Vec<(String, String)>) {
+        let has = |env: &Vec<(String, String)>, k: &str| env.iter().any(|(ek, _)| ek == k);
+        if !has(env, "SYSTEMATIC_SERVER") {
+            env.push(("SYSTEMATIC_SERVER".to_string(), id.as_str().to_string()));
+        }
         if let Some(token) = self.tokens.get(id) {
-            spec.env
-                .push(("SYSTEMATIC_TOKEN".to_string(), token.clone()));
+            if !has(env, "SYSTEMATIC_TOKEN") {
+                env.push(("SYSTEMATIC_TOKEN".to_string(), token.clone()));
+            }
         }
         if let Some(ep) = &self.icp_endpoint {
-            spec.env
-                .push(("SYSTEMATIC_ICP".to_string(), ep.to_string()));
+            if !has(env, "SYSTEMATIC_ICP") {
+                env.push(("SYSTEMATIC_ICP".to_string(), ep.to_string()));
+            }
         }
-        let r = &lc.restart;
-        let policy = RestartPolicy {
-            enabled: r.enabled,
-            max_retries: r.max_retries,
-            backoff_initial: Duration::from_secs(r.backoff_seconds.max(1)),
-            backoff_max: Duration::from_secs(r.backoff_max_seconds.max(1)),
-            stable_after: Duration::from_secs(r.stable_after_seconds.max(1)),
-        };
-        Ok((spec, policy))
     }
 
     /// Starts a microserver's process. Must be called from within a Tokio runtime.

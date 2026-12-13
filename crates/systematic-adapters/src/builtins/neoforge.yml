@@ -1,0 +1,23 @@
+# Встроенный адаптер: NeoForge (форк Forge).
+# ПРОВИЗОРНО: значения-заготовки; ядро поддержано только после интеграционного теста.
+# Запуск через @args-файл; путь ниже ПРОВИЗОРНЫЙ и обычно переопределяется
+# пользовательским adapters/neoforge.yml под конкретную версию сборки.
+name: neoforge
+family: forge
+program: java
+gc: g1
+jar: null
+program_args: ["@libraries/net/neoforged/neoforge/unix_args.txt", "nogui"]
+ready_marker: "Done ("
+stop_command: stop
+stop_timeout_seconds: 30
+online_mode: false
+forwarding: bungeecord
+vanilla_compatible: true
+config_files:
+  - path: server.properties
+    format: properties
+    set:
+      server-port: "{port}"
+      online-mode: "false"
+      server-ip: "127.0.0.1"

@@ -1,0 +1,31 @@
+# Встроенный адаптер: Paper.
+# ПРОВИЗОРНО: значения-заготовки; ядро поддержано только после интеграционного теста.
+name: paper
+family: bukkit
+program: java
+gc: g1
+jar: server.jar
+program_args: ["-jar", "{jar}", "nogui"]
+ready_marker: "Done ("
+stop_command: stop
+stop_timeout_seconds: 30
+online_mode: false
+# Velocity modern forwarding (провизорно): секрет общий с прокси.
+forwarding: velocity-modern
+vanilla_compatible: true
+config_files:
+  - path: server.properties
+    format: properties
+    set:
+      server-port: "{port}"
+      online-mode: "false"
+      server-ip: "127.0.0.1"
+  - path: config/paper-global.yml
+    format: yaml
+    template: |
+      # ПРОВИЗОРНО: включение Velocity modern forwarding на стороне Paper.
+      proxies:
+        velocity:
+          enabled: true
+          online-mode: true
+          secret: "{secret}"
