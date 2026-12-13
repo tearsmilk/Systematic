@@ -14,4 +14,13 @@ systematic-config = { workspace = true }
 systematic-process = { workspace = true }
 systematic-scheduler = { workspace = true }
 systematic-memory = { workspace = true }
+systematic-transport = { workspace = true }
+systematic-ipc = { workspace = true }
+systematic-virtual-network = { workspace = true }
+tokio = { workspace = true }
 tracing = { workspace = true }
+
+[dev-dependencies]
+systematic-transport = { workspace = true }
+systematic-ipc = { workspace = true }
+tokio = { workspace = true }

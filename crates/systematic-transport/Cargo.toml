@@ -6,9 +6,10 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Systematic stage 4 crate (placeholder — to be implemented)."
+description = "Systematic internal transport abstraction (control-plane carrier: UDS primary, loopback TCP fallback)."
 
 [dependencies]
 systematic-api = { workspace = true }
+tokio = { workspace = true }
 tracing = { workspace = true }
 thiserror = { workspace = true }

@@ -29,6 +29,13 @@ async fn main() -> anyhow::Result<()> {
         "Systematic запущен (config: {})",
         config_path.display()
     );
+    // Start the ICP server (virtual network control plane) before launching children, so each child's env
+    // carries the ICP endpoint + its token for a future core adapter to connect back.
+    match kernel.start_icp().await {
+        Ok(ep) => info!("ICP слушает на {ep}"),
+        Err(e) => warn!("не удалось запустить ICP: {e}"),
+    }
+
     // Auto-start the servers marked auto-start (stage 2: real child processes).
     let auto: Vec<String> = kernel
         .auto_start_servers()

@@ -467,16 +467,43 @@ fn network(kernel: &Kernel, args: &[&str]) -> Response {
                 format!("Публичный адрес: {}:{}", n.bind, n.port),
                 format!("online-mode: {}", n.online_mode),
                 format!(
+                    "ICP: {} (протокол v{})",
+                    kernel.icp_endpoint().unwrap_or_else(|| "не запущен".into()),
+                    systematic_ipc::PROTOCOL_VERSION
+                ),
+                format!(
                     "Транспорт к бэкендам: {:?} (fallback TCP: {})",
                     kernel.config().transport.preferred,
                     kernel.config().transport.allow_local_tcp_fallback
                 ),
-                "Виртуальная сеть и ICP появятся на Этапе 4; шлюз Minecraft — на Этапе 5."
-                    .to_string(),
             ])
         }
         Some("connections") => {
-            Response::line("network connections: соединения появятся на Этапе 5.")
+            let adapters = kernel.vnet_list();
+            let mut out = vec!["Адаптеры (ICP):".to_string()];
+            for a in &adapters {
+                let hb = a
+                    .last_heartbeat_age_ms
+                    .map(|ms| format!("{} мс назад", ms))
+                    .unwrap_or_else(|| "—".into());
+                out.push(format!(
+                    "  {:<16} {}  {}  сессий={}  трафик ↓{} ↑{}  heartbeat {hb}",
+                    a.server,
+                    a.virtual_port,
+                    if a.connected {
+                        "подключён"
+                    } else {
+                        "offline"
+                    },
+                    a.sessions,
+                    human_bytes(a.bytes_in),
+                    human_bytes(a.bytes_out),
+                ));
+            }
+            if adapters.is_empty() {
+                out.push("  (нет)".to_string());
+            }
+            Response::lines(out)
         }
         Some(other) => Response::line(format!("Неизвестная подкоманда «network {other}».")),
     }

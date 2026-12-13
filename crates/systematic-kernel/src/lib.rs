@@ -7,8 +7,11 @@
 //!
 //! It holds no async state yet; it is a plain, synchronous core that the bootstrap drives.
 
+mod icp;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use systematic_api::{Error, Result, ServerId, ServerState, VirtualPort};
@@ -19,6 +22,8 @@ use systematic_scheduler::affinity;
 use systematic_scheduler::load::Utilization;
 use systematic_scheduler::plan::{plan as cpu_plan, CpuMode, Plan, ServerCpuRequest};
 use systematic_scheduler::topology::CpuTopology;
+use systematic_transport::{Endpoint, Listener};
+use systematic_virtual_network::{AdapterInfo, VirtualNetwork};
 
 /// A live view of one microserver the kernel knows about.
 #[derive(Clone, Debug)]
@@ -40,6 +45,9 @@ pub struct Kernel {
     base_dir: PathBuf,
     topology: CpuTopology,
     reserved: BTreeSet<usize>,
+    vnet: Arc<Mutex<VirtualNetwork>>,
+    tokens: BTreeMap<ServerId, String>,
+    icp_endpoint: Option<Endpoint>,
     started_at: Instant,
 }
 
@@ -52,6 +60,23 @@ impl Kernel {
             servers.insert(id.clone(), record_from_config(id, sc));
         }
         let reserved: BTreeSet<usize> = config.scheduler.reserved_cpus.iter().copied().collect();
+
+        // Register every configured server's virtual port and mint its ICP auth token.
+        let mut vnet = VirtualNetwork::new(1000..=65000);
+        let mut tokens = BTreeMap::new();
+        for (name, sc) in &config.servers {
+            match vnet.register_static(name, sc.virtual_port) {
+                Ok(token) => {
+                    if let Ok(id) = ServerId::new(name.clone()) {
+                        tokens.insert(id, token);
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!("виртуальная сеть: {name}: {e}");
+                }
+            }
+        }
+
         Ok(Self {
             config,
             servers,
@@ -59,8 +84,61 @@ impl Kernel {
             base_dir: PathBuf::from("servers"),
             topology: CpuTopology::detect(),
             reserved,
+            vnet: Arc::new(Mutex::new(vnet)),
+            tokens,
+            icp_endpoint: None,
             started_at: Instant::now(),
         })
+    }
+
+    // ---- virtual network + ICP (stage 4) ----
+
+    /// Milliseconds since the kernel started (monotonic clock for the virtual network).
+    pub fn clock_ms(&self) -> u64 {
+        self.started_at.elapsed().as_millis() as u64
+    }
+
+    /// The chosen ICP endpoint (Unix socket on Linux, else loopback TCP).
+    fn default_icp_endpoint(&self) -> Endpoint {
+        use systematic_config::TransportKind;
+        let want_unix = matches!(self.config.transport.preferred, TransportKind::Unix);
+        #[cfg(unix)]
+        if want_unix {
+            return Endpoint::Unix(PathBuf::from("runtime").join("icp.sock"));
+        }
+        let _ = want_unix;
+        Endpoint::Tcp(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+    }
+
+    /// Binds the ICP listener and spawns its accept loop. Returns the resolved endpoint. Call within a runtime.
+    pub async fn start_icp(&mut self) -> std::io::Result<Endpoint> {
+        let ep = self.default_icp_endpoint();
+        if let Endpoint::Unix(path) = &ep {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+        }
+        let listener = Listener::bind(&ep).await?;
+        let resolved = listener.endpoint().clone();
+        tokio::spawn(icp::serve(listener, self.vnet.clone(), self.started_at));
+        self.icp_endpoint = Some(resolved.clone());
+        Ok(resolved)
+    }
+
+    /// The ICP endpoint as a string, once started.
+    pub fn icp_endpoint(&self) -> Option<String> {
+        self.icp_endpoint.as_ref().map(|e| e.to_string())
+    }
+
+    /// A snapshot of the virtual network (adapters, availability, sessions, traffic).
+    pub fn vnet_list(&self) -> Vec<AdapterInfo> {
+        self.vnet.lock().unwrap().list(self.clock_ms())
+    }
+
+    /// The ICP auth token a server's adapter must present (also passed to the child via SYSTEMATIC_TOKEN).
+    pub fn server_token(&self, id: &str) -> Option<String> {
+        let id = ServerId::new(id.to_string()).ok()?;
+        self.tokens.get(&id).cloned()
     }
 
     /// Overrides the base directory for server folders (default `servers`). Chainable.
@@ -102,6 +180,18 @@ impl Kernel {
         spec.ready_marker = lc.ready_marker.clone();
         spec.stop_command = lc.stop_command.clone();
         spec.stop_timeout = Duration::from_secs(lc.stop_timeout_seconds.max(1));
+        // Pass the ICP endpoint, the server's auth token and name to the child, so a core adapter (stage 6) can
+        // connect back over ICP. Unmodified cores ignore these.
+        spec.env
+            .push(("SYSTEMATIC_SERVER".to_string(), id.as_str().to_string()));
+        if let Some(token) = self.tokens.get(id) {
+            spec.env
+                .push(("SYSTEMATIC_TOKEN".to_string(), token.clone()));
+        }
+        if let Some(ep) = &self.icp_endpoint {
+            spec.env
+                .push(("SYSTEMATIC_ICP".to_string(), ep.to_string()));
+        }
         let r = &lc.restart;
         let policy = RestartPolicy {
             enabled: r.enabled,

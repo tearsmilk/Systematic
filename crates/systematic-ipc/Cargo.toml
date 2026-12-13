@@ -6,9 +6,11 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Systematic stage 4 crate (placeholder — to be implemented)."
+description = "Systematic Internal Core Protocol (ICP): the control-plane message set, framed over any AsyncRead/AsyncWrite."
 
 [dependencies]
 systematic-api = { workspace = true }
-tracing = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+bincode = { workspace = true }
 thiserror = { workspace = true }

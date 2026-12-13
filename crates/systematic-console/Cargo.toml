@@ -13,6 +13,7 @@ systematic-api = { workspace = true }
 systematic-kernel = { workspace = true }
 systematic-scheduler = { workspace = true }
 systematic-memory = { workspace = true }
+systematic-ipc = { workspace = true }
 
 [dev-dependencies]
 systematic-config = { workspace = true }
