@@ -6,8 +6,13 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Systematic stage 5 crate (placeholder — Minecraft Java protocol codec)."
+description = "Systematic stage 5 crate: a from-scratch Minecraft Java Edition protocol codec (protocol 765 / 1.20.4)."
 
 [dependencies]
 systematic-api = { workspace = true }
 thiserror = { workspace = true }
+tokio = { workspace = true }
+flate2 = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
