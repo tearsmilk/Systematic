@@ -1,3 +1,4 @@
+// Copyright (c) 2026 tearsmilk & TNQKO. All rights reserved. Proprietary — see LICENSE.md.
 //! Systematic process manager.
 //!
 //! Supervises child game servers as real OS processes (stage 2). One [`spawn`] starts a child, reads its

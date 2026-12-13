@@ -1,3 +1,4 @@
+// Copyright (c) 2026 tearsmilk & TNQKO. All rights reserved. Proprietary — see LICENSE.md.
 //! Shared contracts for Systematic.
 //!
 //! This crate holds the small, stable vocabulary every other crate agrees on: how a microserver is named

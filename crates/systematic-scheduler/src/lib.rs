@@ -1,3 +1,4 @@
+// Copyright (c) 2026 tearsmilk & TNQKO. All rights reserved. Proprietary — see LICENSE.md.
 //! Systematic CPU scheduler (stage 3, CPU side).
 //!
 //! This crate decides *which logical CPUs each microserver runs on* and applies that decision to real

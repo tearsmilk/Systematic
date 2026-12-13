@@ -1,3 +1,4 @@
+// Copyright (c) 2026 tearsmilk & TNQKO. All rights reserved. Proprietary — see LICENSE.md.
 //! Internal transport abstraction for Systematic's **control plane** (ICP).
 //!
 //! This crate is the carrier under [`systematic-ipc`](../systematic_ipc/index.html): it gives the control plane

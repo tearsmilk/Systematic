@@ -1,3 +1,4 @@
+// Copyright (c) 2026 tearsmilk & TNQKO. All rights reserved. Proprietary — see LICENSE.md.
 //! Systematic виртуальная сеть (этап 4, control plane).
 //!
 //! Этот крейт — чистое, синхронное состояние **плоскости управления (ICP)**: реестр виртуальных портов,

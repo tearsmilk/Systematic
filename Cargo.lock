@@ -372,6 +372,7 @@ version = "0.1.0"
 dependencies = [
  "systematic-api",
  "systematic-mc-protocol",
+ "systematic-transfer",
  "thiserror",
  "tokio",
  "tracing",
@@ -400,6 +401,7 @@ dependencies = [
  "systematic-memory",
  "systematic-process",
  "systematic-scheduler",
+ "systematic-transfer",
  "systematic-transport",
  "systematic-virtual-network",
  "tokio",

@@ -1,3 +1,4 @@
+// Copyright (c) 2026 tearsmilk & TNQKO. All rights reserved. Proprietary — see LICENSE.md.
 //! The **Internal Core Protocol** (ICP): Systematic's control-plane message set and its wire framing.
 //!
 //! # Две плоскости

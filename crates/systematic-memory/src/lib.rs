@@ -1,3 +1,4 @@
+// Copyright (c) 2026 tearsmilk & TNQKO. All rights reserved. Proprietary — see LICENSE.md.
 //! Memory Manager Systematic (этап 3).
 //!
 //! Этот крейт отвечает за память дочерних микросерверов: сколько в системе всего и сколько реально доступно,

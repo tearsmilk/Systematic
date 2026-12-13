@@ -1,3 +1,4 @@
+// Copyright (c) 2026 tearsmilk & TNQKO. All rights reserved. Proprietary — see LICENSE.md.
 //! The Systematic kernel.
 //!
 //! In stage 1 the kernel is the lifecycle owner and the registry of microservers: it reads the config, builds a
@@ -25,6 +26,7 @@ use systematic_scheduler::affinity;
 use systematic_scheduler::load::Utilization;
 use systematic_scheduler::plan::{plan as cpu_plan, CpuMode, Plan, ServerCpuRequest};
 use systematic_scheduler::topology::CpuTopology;
+use systematic_transfer::{decide, ServerDirectory, TargetFacts, TransferDecision, TransferTarget};
 use systematic_transport::{Endpoint, Listener};
 use systematic_virtual_network::{AdapterInfo, VirtualNetwork};
 
@@ -112,11 +114,73 @@ impl Kernel {
             online_mode: net.online_mode,
             compression_threshold: None,
         };
-        let gateway = Gateway::new(cfg);
+        let accepts: BTreeMap<String, (Option<String>, Option<String>)> = self
+            .config
+            .servers
+            .iter()
+            .map(|(name, sc)| (name.clone(), (sc.mc_version.clone(), sc.accepts.clone())))
+            .collect();
+        let directory = std::sync::Arc::new(KernelDirectory {
+            vnet: self.vnet.clone(),
+            accepts,
+            started_at: self.started_at,
+            stale_ms: 15_000,
+        });
+        let gateway = Gateway::with_directory(cfg, directory);
         self.gateway_sessions = Some(gateway.sessions());
         self.gateway_addr = Some(addr);
         tokio::spawn(gateway.serve(listener));
         Ok(addr)
+    }
+
+    /// Resolves a transfer target string (a server name or a virtual-port number) for the console, as if a 765
+    /// client requested it. Informational — does not move anyone.
+    pub fn resolve_transfer(&self, target: &str) -> String {
+        let t = target
+            .parse::<u16>()
+            .map(TransferTarget::VirtualPort)
+            .unwrap_or_else(|_| TransferTarget::Name(target.to_string()));
+        let now = self.started_at.elapsed().as_millis() as u64;
+        let net = self.vnet.lock().unwrap();
+        let (name, vp): (Option<String>, Option<u16>) = match &t {
+            TransferTarget::Name(n) => (
+                net.virtual_port_of(n).map(|_| n.clone()),
+                net.virtual_port_of(n).map(|v| v.get()),
+            ),
+            TransferTarget::VirtualPort(p) => {
+                (net.by_virtual_port(*p).map(|s| s.to_string()), Some(*p))
+            }
+        };
+        let backend_available = name
+            .as_deref()
+            .map(|n| net.is_available(n, now, 15_000))
+            .unwrap_or(false);
+        let accepts_client = name
+            .as_deref()
+            .map(|n| {
+                let sc = self.config.servers.get(n);
+                version_accepts(
+                    sc.and_then(|s| s.mc_version.as_deref()),
+                    sc.and_then(|s| s.accepts.as_deref()),
+                    765,
+                )
+            })
+            .unwrap_or(false);
+        let facts = TargetFacts {
+            exists: name.is_some(),
+            server_name: name,
+            virtual_port: vp,
+            backend_available,
+            accepts_client,
+            already_there: false,
+        };
+        match decide(&t, &facts) {
+            TransferDecision::Proceed {
+                server,
+                virtual_port,
+            } => format!("переход разрешён: {server} (VP{virtual_port})"),
+            TransferDecision::Reject { reason } => format!("отказ: {reason}"),
+        }
     }
 
     /// Players currently held by the gateway (limbo), as (name, uuid).
@@ -598,6 +662,91 @@ impl Kernel {
         self.config = config;
         Ok(self.servers.len())
     }
+}
+
+/// The kernel's implementation of the transfer `ServerDirectory`: resolves a target against the live virtual
+/// network and the per-server accepted client versions. Held (as Arc) by the gateway.
+struct KernelDirectory {
+    vnet: Arc<Mutex<VirtualNetwork>>,
+    /// server name -> (mc_version, accepts) from config, for the version gate.
+    accepts: BTreeMap<String, (Option<String>, Option<String>)>,
+    started_at: Instant,
+    stale_ms: u64,
+}
+
+impl ServerDirectory for KernelDirectory {
+    fn resolve(&self, target: &TransferTarget, client_protocol: i32) -> TransferDecision {
+        let now = self.started_at.elapsed().as_millis() as u64;
+        let net = self.vnet.lock().unwrap();
+        let (name, vp): (Option<String>, Option<u16>) = match target {
+            TransferTarget::Name(n) => (
+                net.virtual_port_of(n).map(|_| n.clone()),
+                net.virtual_port_of(n).map(|v| v.get()),
+            ),
+            TransferTarget::VirtualPort(p) => {
+                (net.by_virtual_port(*p).map(|s| s.to_string()), Some(*p))
+            }
+        };
+        let exists = name.is_some();
+        let backend_available = name
+            .as_deref()
+            .map(|n| net.is_available(n, now, self.stale_ms))
+            .unwrap_or(false);
+        let accepts_client = name
+            .as_deref()
+            .map(|n| {
+                let (mv, acc) = self.accepts.get(n).cloned().unwrap_or((None, None));
+                version_accepts(mv.as_deref(), acc.as_deref(), client_protocol)
+            })
+            .unwrap_or(false);
+        let facts = TargetFacts {
+            exists,
+            server_name: name,
+            virtual_port: vp,
+            backend_available,
+            accepts_client,
+            already_there: false,
+        };
+        decide(target, &facts)
+    }
+}
+
+/// Whether a server advertising `mc_version`/`accepts` admits a client on `client_protocol`.
+///
+/// Simplified for now: the gateway only speaks protocol 765 (Minecraft 1.20.4), so the client version is 1.20.4.
+/// `accepts` may be a single version ("1.20.4") or a range ("1.8-1.21.4"); an absent gate is lenient. Full
+/// protocol-number mapping (and ViaVersion-aware ranges) is future work.
+fn version_accepts(mc_version: Option<&str>, accepts: Option<&str>, client_protocol: i32) -> bool {
+    if client_protocol != 765 {
+        return false;
+    }
+    let target = "1.20.4";
+    if let Some(acc) = accepts {
+        let acc = acc.trim();
+        if let Some((lo, hi)) = acc.split_once('-') {
+            return ver_le(lo.trim(), target) && ver_le(target, hi.trim());
+        }
+        return acc == target;
+    }
+    match mc_version {
+        Some(mv) => mv.trim() == target,
+        None => true,
+    }
+}
+
+/// Dotted-version <= compare ("1.8" <= "1.20.4"). Non-numeric parts compare as 0.
+fn ver_le(a: &str, b: &str) -> bool {
+    let va: Vec<u32> = a.split('.').map(|p| p.parse().unwrap_or(0)).collect();
+    let vb: Vec<u32> = b.split('.').map(|p| p.parse().unwrap_or(0)).collect();
+    let n = va.len().max(vb.len());
+    for i in 0..n {
+        let x = va.get(i).copied().unwrap_or(0);
+        let y = vb.get(i).copied().unwrap_or(0);
+        if x != y {
+            return x < y;
+        }
+    }
+    true
 }
 
 fn map_mode(m: systematic_config::SchedulerMode) -> CpuMode {

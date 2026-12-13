@@ -1,3 +1,4 @@
+// Copyright (c) 2026 tearsmilk & TNQKO. All rights reserved. Proprietary — see LICENSE.md.
 //! # systematic-gateway — Minecraft-шлюз и лимбо (этап 5, data plane)
 //!
 //! Единственная публичная точка входа по TCP. Ванильный клиент 1.20.4 (протокол 765) подключается, шлюз
@@ -116,9 +117,24 @@ impl Sessions {
 }
 
 /// Minecraft-шлюз: accept-луп + общий реестр сессий.
+/// A directory that always refuses transfers (default when the kernel wires none).
+pub struct NoDirectory;
+impl systematic_transfer::ServerDirectory for NoDirectory {
+    fn resolve(
+        &self,
+        _t: &systematic_transfer::TransferTarget,
+        _p: i32,
+    ) -> systematic_transfer::TransferDecision {
+        systematic_transfer::TransferDecision::Reject {
+            reason: "переходы между серверами сейчас недоступны".to_string(),
+        }
+    }
+}
+
 pub struct Gateway {
     cfg: GatewayConfig,
     sessions: Sessions,
+    directory: std::sync::Arc<dyn systematic_transfer::ServerDirectory>,
 }
 
 impl Gateway {
@@ -127,6 +143,20 @@ impl Gateway {
         Self {
             cfg,
             sessions: Sessions::new(),
+            directory: std::sync::Arc::new(NoDirectory),
+        }
+    }
+
+    /// Creates a gateway whose /server transfer commands are resolved by `directory` (the kernel's view of the
+    /// virtual network and per-server accepted client versions).
+    pub fn with_directory(
+        cfg: GatewayConfig,
+        directory: std::sync::Arc<dyn systematic_transfer::ServerDirectory>,
+    ) -> Self {
+        Self {
+            cfg,
+            sessions: Sessions::new(),
+            directory,
         }
     }
 
@@ -139,14 +169,17 @@ impl Gateway {
     pub async fn serve(self, listener: TcpListener) {
         let cfg = Arc::new(self.cfg);
         let sessions = self.sessions.handle();
+        let directory = self.directory;
         loop {
             match listener.accept().await {
                 Ok((stream, peer)) => {
                     tracing::debug!(%peer, "новое подключение");
                     let cfg = Arc::clone(&cfg);
                     let sessions = sessions.clone();
+                    let directory = Arc::clone(&directory);
                     tokio::spawn(async move {
-                        if let Err(err) = connection::handle_connection(stream, cfg, sessions).await
+                        if let Err(err) =
+                            connection::handle_connection(stream, cfg, sessions, directory).await
                         {
                             tracing::debug!(error = %err, "соединение завершилось с ошибкой");
                         }

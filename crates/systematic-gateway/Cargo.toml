@@ -11,10 +11,12 @@ description = "Systematic stage 5 crate — Minecraft gateway + limbo (data plan
 [dependencies]
 systematic-api = { workspace = true }
 systematic-mc-protocol = { workspace = true }
+systematic-transfer = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 systematic-mc-protocol = { workspace = true }
+systematic-transfer = { workspace = true }
 tokio = { workspace = true }

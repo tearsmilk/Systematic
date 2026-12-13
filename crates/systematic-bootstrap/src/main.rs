@@ -1,3 +1,4 @@
+// Copyright (c) 2026 tearsmilk & TNQKO. All rights reserved. Proprietary — see LICENSE.md.
 //! Systematic entry point.
 //!
 //! Starts with one command: initialise logging, load (or create) `config.yml`, build the kernel, report what

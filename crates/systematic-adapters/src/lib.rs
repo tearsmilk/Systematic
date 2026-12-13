@@ -1,3 +1,4 @@
+// Copyright (c) 2026 tearsmilk & TNQKO. All rights reserved. Proprietary — see LICENSE.md.
 //! Адаптеры игровых ядер Systematic (этап 6).
 //!
 //! Это **декларативная, расширяемая** система адаптеров: как запускать ядро, какие у него аргументы JVM, как

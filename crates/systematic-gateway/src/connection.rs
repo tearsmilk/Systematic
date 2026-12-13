@@ -18,6 +18,12 @@ use systematic_mc_protocol::packets::{
 use crate::md5::{format_uuid, offline_uuid};
 use crate::registry::registry_codec;
 use crate::{GatewayConfig, SessionsHandle};
+use systematic_mc_protocol::types::ReadBuf;
+use systematic_transfer::{parse_command, ServerDirectory, TransferDecision};
+
+/// Serverbound Play packet ids (protocol 765) the limbo loop reacts to.
+const CHAT_COMMAND_ID: i32 = 0x04;
+const CHAT_MESSAGE_ID: i32 = 0x05;
 
 /// Предупреждение об online-mode печатаем один раз на процесс, а не на каждое соединение.
 static ONLINE_MODE_WARNING: Once = Once::new();
@@ -36,6 +42,7 @@ pub(crate) async fn handle_connection(
     stream: TcpStream,
     cfg: Arc<GatewayConfig>,
     sessions: SessionsHandle,
+    directory: Arc<dyn ServerDirectory>,
 ) -> Result<(), ConnError> {
     // Низкая задержка для мелких пакетов (ping/keepalive).
     let _ = stream.set_nodelay(true);
@@ -49,7 +56,7 @@ pub(crate) async fn handle_connection(
 
     match hs.next_state {
         1 => handle_status(&mut io, &cfg, &sessions).await,
-        2 => handle_login(&mut io, &cfg, &sessions, hs.protocol).await,
+        2 => handle_login(&mut io, &cfg, &sessions, hs.protocol, directory).await,
         n => {
             tracing::debug!(next_state = n, "неизвестный next_state в Handshake");
             Ok(())
@@ -102,6 +109,7 @@ async fn handle_login(
     cfg: &GatewayConfig,
     sessions: &SessionsHandle,
     protocol: i32,
+    directory: Arc<dyn ServerDirectory>,
 ) -> Result<(), ConnError> {
     // Ворота версии: лимбо пока говорит только на 765 (1.20.4).
     if protocol != PROTOCOL_VERSION {
@@ -153,7 +161,16 @@ async fn handle_login(
     }
 
     configure(io).await?;
-    enter_limbo(io, cfg, sessions, &start.name, &uuid_str).await
+    enter_limbo(
+        io,
+        cfg,
+        sessions,
+        &start.name,
+        &uuid_str,
+        protocol,
+        directory,
+    )
+    .await
 }
 
 /// Фаза Configuration: отдаём реестры и ждём подтверждения входа в Play.
@@ -190,6 +207,8 @@ async fn enter_limbo(
     sessions: &SessionsHandle,
     name: &str,
     uuid_str: &str,
+    protocol: i32,
+    directory: Arc<dyn ServerDirectory>,
 ) -> Result<(), ConnError> {
     // Выбор режима: spectator (game_mode 3). В пустом мире без чанков обычный игрок падал бы в бездну
     // и получал урон/движение; спектатор не подвержен гравитации и столкновениям — игрок эффективно
@@ -234,7 +253,7 @@ async fn enter_limbo(
     sessions.add(name, uuid_str);
 
     // Удержание в лимбо: регистрацию снимаем при любом исходе цикла (ошибка/обрыв).
-    let result = limbo_hold(io).await;
+    let result = limbo_hold(io, protocol, directory.as_ref()).await;
     sessions.remove(uuid_str);
     tracing::info!(player = name, uuid = uuid_str, "игрок покинул лимбо");
     result
@@ -242,7 +261,11 @@ async fn enter_limbo(
 
 /// Цикл удержания: раз в ~10с шлём KeepAlive со свежим id и читаем сервербаунд-пакеты (валидируем
 /// KeepAlive, остальное читаем-и-игнорируем). Завершается при обрыве/ошибке чтения.
-async fn limbo_hold(io: &mut PacketIo<TcpStream>) -> Result<(), ConnError> {
+async fn limbo_hold(
+    io: &mut PacketIo<TcpStream>,
+    protocol: i32,
+    directory: &dyn ServerDirectory,
+) -> Result<(), ConnError> {
     let mut keepalive = interval(Duration::from_secs(10));
     keepalive.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut next_id: i64 = 1;
@@ -259,6 +282,11 @@ async fn limbo_hold(io: &mut PacketIo<TcpStream>) -> Result<(), ConnError> {
                     if play::ServerboundKeepAlive::decode(&body).is_none() {
                         return Err(ConnError::Protocol("битый serverbound KeepAlive"));
                     }
+                } else if id == CHAT_COMMAND_ID || id == CHAT_MESSAGE_ID {
+                    // Обе формы начинаются со строки: команда (0x04, без слэша) или сообщение (0x05).
+                    if let Some(text) = ReadBuf::new(&body).read_string() {
+                        handle_transfer_command(io, &text, protocol, directory).await?;
+                    }
                 } else {
                     // Движение и прочее нам в лимбо не нужно — читаем и игнорируем.
                     let _ignored = play::RawServerbound::read_and_ignore(id, &body);
@@ -266,6 +294,29 @@ async fn limbo_hold(io: &mut PacketIo<TcpStream>) -> Result<(), ConnError> {
             }
         }
     }
+}
+
+/// Reacts to a /server or /vp connect command typed in limbo: resolve the target and reply with the decision.
+/// The actual seamless backend switch (connect + login-replay + pump) is implemented at the data-plane layer and
+/// needs a live backend/client; here we parse, decide and inform the player.
+async fn handle_transfer_command(
+    io: &mut PacketIo<TcpStream>,
+    text: &str,
+    protocol: i32,
+    directory: &dyn ServerDirectory,
+) -> Result<(), ConnError> {
+    let Some(target) = parse_command(text) else {
+        return Ok(());
+    };
+    let msg = match directory.resolve(&target, protocol) {
+        TransferDecision::Proceed { server, virtual_port } => format!(
+            "Переход на {server} (VP{virtual_port}) разрешён. Бесшовный переход включится с реальным бэкендом."
+        ),
+        TransferDecision::Reject { reason } => reason,
+    };
+    io.write_packet(play::SYSTEM_CHAT_ID, &play::encode_system_chat(&msg, false))
+        .await?;
+    Ok(())
 }
 
 /// Текстовый компонент как JSON-строка (для login Disconnect). Для фазы Login причина — именно JSON,

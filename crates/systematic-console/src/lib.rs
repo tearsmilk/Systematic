@@ -1,3 +1,4 @@
+// Copyright (c) 2026 tearsmilk & TNQKO. All rights reserved. Proprietary — see LICENSE.md.
 //! Systematic's interactive management console.
 //!
 //! [`execute`] parses one command line and returns a [`Response`]: the lines to print plus an optional
@@ -462,7 +463,15 @@ fn player(kernel: &Kernel, args: &[&str]) -> Response {
             }
             Response::lines(out)
         }
-        Some("transfer") => Response::line("player transfer: переходы появятся на Этапе 7."),
+        Some("transfer") => {
+            let Some(target) = args.get(1) else {
+                return Response::line("Использование: player transfer <сервер|виртуальный-порт>");
+            };
+            Response::line(format!(
+                "player transfer {target}: {}",
+                kernel.resolve_transfer(target)
+            ))
+        }
         Some(other) => Response::line(format!("Неизвестная подкоманда «player {other}».")),
     }
 }
@@ -575,9 +584,16 @@ servers:
     }
 
     #[test]
-    fn unimplemented_commands_are_honest() {
+    fn player_transfer_resolves_a_decision() {
         let k = kernel();
-        assert!(execute(&k, "player transfer x 1001").lines[0].contains("Этап"));
+        // Unknown target -> reject; a known-but-offline server -> unavailable. Either way, a real decision
+        // (no "stage N" placeholder), proving the transfer path is wired.
+        assert!(execute(&k, "player transfer ghost").lines[0].contains("отказ"));
+        let known = execute(&k, "player transfer lobby").lines[0].clone();
+        assert!(
+            known.contains("отказ") || known.contains("переход"),
+            "got: {known}"
+        );
     }
 
     #[test]

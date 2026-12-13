@@ -153,3 +153,61 @@ async fn read_until_login_success(io: &mut PacketIo<TcpStream>) -> (u128, String
         }
     }
 }
+
+/// Reads clientbound packets until one with `want_id`, returning its body.
+async fn read_until(io: &mut PacketIo<TcpStream>, want_id: i32) -> Vec<u8> {
+    loop {
+        let (id, body) = io.read_packet().await.unwrap();
+        if id == want_id {
+            return body;
+        }
+    }
+}
+
+/// Full login -> configuration -> limbo, then a /server command, and assert the gateway replies with the
+/// directory's decision in a system-chat message. Headless: a raw TCP client, no real Minecraft client.
+#[tokio::test]
+async fn transfer_command_in_limbo_gets_a_decision() {
+    struct TestDir;
+    impl systematic_transfer::ServerDirectory for TestDir {
+        fn resolve(
+            &self,
+            _t: &systematic_transfer::TransferTarget,
+            _p: i32,
+        ) -> systematic_transfer::TransferDecision {
+            systematic_transfer::TransferDecision::Reject {
+                reason: "ТЕСТ-ОТКАЗ-ПЕРЕХОДА".to_string(),
+            }
+        }
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let gw = Gateway::with_directory(GatewayConfig::default(), std::sync::Arc::new(TestDir));
+    tokio::spawn(gw.serve(listener));
+    let mut io = PacketIo::new(TcpStream::connect(addr).await.unwrap(), DEFAULT_MAX_PACKET);
+
+    io.write_packet(0x00, &handshake_body(765, 2))
+        .await
+        .unwrap();
+    io.write_packet(0x00, &login_start_body("Notch"))
+        .await
+        .unwrap();
+    read_until_login_success(&mut io).await;
+    io.write_packet(0x03, &[]).await.unwrap(); // LoginAcknowledged
+
+    read_until(&mut io, 0x02).await; // FinishConfiguration (clientbound)
+    io.write_packet(0x02, &[]).await.unwrap(); // FinishConfigurationAck
+
+    read_until(&mut io, 0x69).await; // welcome SystemChat
+
+    let mut cmd = Vec::new();
+    write_string(&mut cmd, "server nowhere");
+    io.write_packet(0x04, &cmd).await.unwrap(); // Chat Command
+
+    let body = read_until(&mut io, 0x69).await; // decision SystemChat
+    assert!(
+        String::from_utf8_lossy(&body).contains("ТЕСТ-ОТКАЗ-ПЕРЕХОДА"),
+        "ожидали причину отказа в system-chat"
+    );
+}

@@ -1,3 +1,4 @@
+// Copyright (c) 2026 tearsmilk & TNQKO. All rights reserved. Proprietary — see LICENSE.md.
 //! Loading and validation of Systematic's `config.yml`.
 //!
 //! The shape mirrors the YAML in the spec: a `network` block, a `scheduler` block, a `memory` block, a

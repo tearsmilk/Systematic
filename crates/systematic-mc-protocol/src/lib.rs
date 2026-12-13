@@ -1,3 +1,4 @@
+// Copyright (c) 2026 tearsmilk & TNQKO. All rights reserved. Proprietary — see LICENSE.md.
 //! # systematic-mc-protocol — кодек протокола Minecraft Java Edition (с нуля)
 //!
 //! Это **data-plane** протокол, на котором шлюз Systematic (этап 5) говорит с ванильными клиентами. Кодек
