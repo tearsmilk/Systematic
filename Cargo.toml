@@ -11,6 +11,7 @@ members = [
     "crates/systematic-virtual-network",
     "crates/systematic-mc-protocol",
     "crates/systematic-gateway",
+    "crates/systematic-adapters",
     "crates/systematic-kernel",
     "crates/systematic-console",
     "crates/systematic-bootstrap",
@@ -50,6 +51,7 @@ systematic-ipc = { path = "crates/systematic-ipc" }
 systematic-virtual-network = { path = "crates/systematic-virtual-network" }
 systematic-mc-protocol = { path = "crates/systematic-mc-protocol" }
 systematic-gateway = { path = "crates/systematic-gateway" }
+systematic-adapters = { path = "crates/systematic-adapters" }
 systematic-kernel = { path = "crates/systematic-kernel" }
 systematic-console = { path = "crates/systematic-console" }
 

@@ -1,0 +1,15 @@
+[package]
+name = "systematic-adapters"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Systematic stage 6 crate (placeholder — core adapters)."
+
+[dependencies]
+systematic-api = { workspace = true }
+serde = { workspace = true }
+serde_yaml = { workspace = true }
+thiserror = { workspace = true }

@@ -314,6 +314,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "systematic-adapters"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_yaml",
+ "systematic-api",
+ "thiserror",
+]
+
+[[package]]
 name = "systematic-api"
 version = "0.1.0"
 dependencies = [
