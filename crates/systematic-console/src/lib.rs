@@ -1,0 +1,350 @@
+//! Systematic's interactive management console.
+//!
+//! [`execute`] parses one command line and returns a [`Response`]: the lines to print plus an optional
+//! [`Action`] the caller (the bootstrap) must carry out — `Stop` to shut the kernel down, `Reload` to re-read
+//! the config file. Query commands read the kernel directly. Commands whose subsystem is not built yet return a
+//! clear "stage N" message instead of pretending to work, as the spec demands.
+//!
+//! Parsing and dispatch are pure and synchronous, so the whole command surface is unit-tested without a terminal.
+
+use systematic_kernel::Kernel;
+
+/// A follow-up the caller performs after printing the response.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Action {
+    /// Nothing to do.
+    None,
+    /// Shut the kernel down and exit.
+    Stop,
+    /// Re-read the config file and apply it.
+    Reload,
+}
+
+/// The result of running one command line.
+#[derive(Clone, Debug)]
+pub struct Response {
+    pub lines: Vec<String>,
+    pub action: Action,
+}
+
+impl Response {
+    fn lines(lines: Vec<String>) -> Self {
+        Self { lines, action: Action::None }
+    }
+    fn line(s: impl Into<String>) -> Self {
+        Self { lines: vec![s.into()], action: Action::None }
+    }
+    fn with(mut self, action: Action) -> Self {
+        self.action = action;
+        self
+    }
+}
+
+/// One documented command (for `help` and argument checking).
+struct CommandDoc {
+    /// Used by `help` output matching in tests and for future validation.
+    #[allow(dead_code)]
+    name: &'static str,
+    usage: &'static str,
+    about: &'static str,
+}
+
+const COMMANDS: &[CommandDoc] = &[
+    CommandDoc { name: "help", usage: "help", about: "показать список команд" },
+    CommandDoc { name: "status", usage: "status", about: "состояние ядра и микросерверов" },
+    CommandDoc { name: "stop", usage: "stop", about: "корректно остановить Systematic" },
+    CommandDoc { name: "reload", usage: "reload", about: "перечитать config.yml" },
+    CommandDoc { name: "server", usage: "server <list|info <id>|...>", about: "управление микросерверами" },
+    CommandDoc { name: "cpu", usage: "cpu <info|usage|affinity|rebalance>", about: "вычислительные ресурсы" },
+    CommandDoc { name: "memory", usage: "memory <info|usage>", about: "память" },
+    CommandDoc { name: "vp", usage: "vp <list|info <port>>", about: "виртуальные порты" },
+    CommandDoc { name: "player", usage: "player <list|transfer <uuid> <vp>>", about: "игроки" },
+    CommandDoc { name: "network", usage: "network <info|connections>", about: "сеть" },
+];
+
+/// Runs one command line against the kernel.
+pub fn execute(kernel: &Kernel, line: &str) -> Response {
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    let Some((&cmd, args)) = parts.split_first() else {
+        return Response::lines(Vec::new());
+    };
+    match cmd {
+        "help" | "?" => Response::lines(help_text()),
+        "status" => Response::lines(status(kernel)),
+        "stop" | "exit" | "quit" => {
+            Response::line("Останавливаю Systematic…").with(Action::Stop)
+        }
+        "reload" => Response::line("Перечитываю config.yml…").with(Action::Reload),
+        "server" => server(kernel, args),
+        "cpu" => cpu(kernel, args),
+        "memory" => memory(kernel, args),
+        "vp" => vp(kernel, args),
+        "player" => player(args),
+        "network" => network(kernel, args),
+        other => Response::line(format!(
+            "Неизвестная команда «{other}». Наберите help."
+        )),
+    }
+}
+
+fn help_text() -> Vec<String> {
+    let mut out = vec!["Команды Systematic:".to_string()];
+    for c in COMMANDS {
+        out.push(format!("  {:<28} — {}", c.usage, c.about));
+    }
+    out
+}
+
+fn status(kernel: &Kernel) -> Vec<String> {
+    let secs = kernel.uptime().as_secs();
+    let mut out = vec![
+        format!(
+            "Systematic: аптайм {}ч {}м {}с, микросерверов: {}",
+            secs / 3600,
+            (secs % 3600) / 60,
+            secs % 60,
+            kernel.server_count()
+        ),
+        format!(
+            "Сеть: {}:{}, online-mode={}, лимбо-VP по умолчанию {}",
+            kernel.config().network.bind,
+            kernel.config().network.port,
+            kernel.config().network.online_mode,
+            kernel.config().network.default_virtual_port
+        ),
+    ];
+    for r in kernel.servers() {
+        out.push(format!(
+            "  {:<16} {:<8} {:<7} core={} auto={}",
+            r.id,
+            r.virtual_port,
+            r.state.label(),
+            r.core,
+            r.auto_start
+        ));
+    }
+    out
+}
+
+fn server(kernel: &Kernel, args: &[&str]) -> Response {
+    match args.first().copied() {
+        Some("list") | None => {
+            let mut out = vec![format!("Микросерверы ({}):", kernel.server_count())];
+            for r in kernel.servers() {
+                out.push(format!(
+                    "  {:<16} {:<8} {:<7} core={} mc={} auto={}",
+                    r.id,
+                    r.virtual_port,
+                    r.state.label(),
+                    r.core,
+                    r.mc_version.as_deref().unwrap_or("?"),
+                    r.auto_start
+                ));
+            }
+            Response::lines(out)
+        }
+        Some("info") => {
+            let Some(id) = args.get(1) else {
+                return Response::line("Использование: server info <id>");
+            };
+            match kernel.server(id) {
+                Ok(r) => Response::lines(vec![
+                    format!("Сервер {}", r.id),
+                    format!("  состояние:      {}", r.state.label()),
+                    format!("  ядро:           {}", r.core),
+                    format!("  виртуальный порт: {}", r.virtual_port),
+                    format!("  mc-версия:      {}", r.mc_version.as_deref().unwrap_or("не указана")),
+                    format!("  авто-запуск:    {}", r.auto_start),
+                ]),
+                Err(e) => Response::line(format!("Ошибка: {e}")),
+            }
+        }
+        Some(sub @ ("create" | "start" | "stop" | "restart" | "delete" | "console" | "send")) => {
+            Response::line(format!(
+                "server {sub}: управление процессами появится на Этапе 2."
+            ))
+        }
+        Some(other) => Response::line(format!(
+            "Неизвестная подкоманда «server {other}». Наберите help."
+        )),
+    }
+}
+
+fn cpu(kernel: &Kernel, args: &[&str]) -> Response {
+    match args.first().copied() {
+        Some("info") | None => {
+            let logical = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(0);
+            Response::lines(vec![
+                format!("Логических процессоров: {logical}"),
+                format!("Зарезервировано под Systematic: {:?}", kernel.config().scheduler.reserved_cpus),
+                format!("Режим планировщика: {:?}", kernel.config().scheduler.mode),
+                "Топология SMT, загрузка и cgroups появятся на Этапе 3.".to_string(),
+            ])
+        }
+        Some(sub @ ("usage" | "affinity" | "rebalance")) => {
+            Response::line(format!("cpu {sub}: планировщик CPU появится на Этапе 3."))
+        }
+        Some(other) => Response::line(format!("Неизвестная подкоманда «cpu {other}».")),
+    }
+}
+
+fn memory(kernel: &Kernel, args: &[&str]) -> Response {
+    match args.first().copied() {
+        Some("info") | None => {
+            let mut out = vec![format!(
+                "Зарезервировано под Systematic: {}",
+                kernel.config().memory.reserved.as_deref().unwrap_or("не задано")
+            )];
+            if let Some(mem) = read_meminfo() {
+                out.push(mem);
+            }
+            out.push("Мониторинг Heap/RSS появится на Этапе 3.".to_string());
+            Response::lines(out)
+        }
+        Some("usage") => Response::line("memory usage: мониторинг появится на Этапе 3."),
+        Some(other) => Response::line(format!("Неизвестная подкоманда «memory {other}».")),
+    }
+}
+
+fn vp(kernel: &Kernel, args: &[&str]) -> Response {
+    match args.first().copied() {
+        Some("list") | None => {
+            let mut out = vec!["Виртуальные порты:".to_string()];
+            let mut rows: Vec<_> = kernel.servers().collect();
+            rows.sort_by_key(|r| r.virtual_port.get());
+            for r in rows {
+                out.push(format!("  {} -> {} ({})", r.virtual_port, r.id, r.state.label()));
+            }
+            Response::lines(out)
+        }
+        Some("info") => {
+            let Some(port) = args.get(1).and_then(|p| p.parse::<u16>().ok()) else {
+                return Response::line("Использование: vp info <порт>");
+            };
+            match kernel.server_by_virtual_port(port) {
+                Some(r) => Response::line(format!("{} -> {} ({})", r.virtual_port, r.id, r.state.label())),
+                None => Response::line(format!("Виртуальный порт {port} не зарегистрирован.")),
+            }
+        }
+        Some(other) => Response::line(format!("Неизвестная подкоманда «vp {other}».")),
+    }
+}
+
+fn player(args: &[&str]) -> Response {
+    match args.first().copied() {
+        Some("list") | None => Response::line("player list: игроки появятся на Этапе 5 (шлюз Minecraft)."),
+        Some("transfer") => Response::line("player transfer: переходы появятся на Этапе 7."),
+        Some(other) => Response::line(format!("Неизвестная подкоманда «player {other}».")),
+    }
+}
+
+fn network(kernel: &Kernel, args: &[&str]) -> Response {
+    match args.first().copied() {
+        Some("info") | None => {
+            let n = &kernel.config().network;
+            Response::lines(vec![
+                format!("Публичный адрес: {}:{}", n.bind, n.port),
+                format!("online-mode: {}", n.online_mode),
+                format!("Транспорт к бэкендам: {:?} (fallback TCP: {})",
+                    kernel.config().transport.preferred,
+                    kernel.config().transport.allow_local_tcp_fallback),
+                "Виртуальная сеть и ICP появятся на Этапе 4; шлюз Minecraft — на Этапе 5.".to_string(),
+            ])
+        }
+        Some("connections") => Response::line("network connections: соединения появятся на Этапе 5."),
+        Some(other) => Response::line(format!("Неизвестная подкоманда «network {other}».")),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn read_meminfo() -> Option<String> {
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn read_meminfo() -> Option<String> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let field = |key: &str| -> Option<u64> {
+        text.lines()
+            .find(|l| l.starts_with(key))
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|v| v.parse::<u64>().ok())
+    };
+    let total = field("MemTotal:")?;
+    let avail = field("MemAvailable:").unwrap_or(0);
+    Some(format!(
+        "Память системы: всего {} МиБ, доступно {} МиБ",
+        total / 1024,
+        avail / 1024
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use systematic_config::Config;
+    use systematic_kernel::Kernel;
+
+    fn kernel() -> Kernel {
+        let cfg = Config::from_yaml(
+            r#"
+network: { port: 25565 }
+servers:
+  lobby:  { core: paper, virtual-port: 1000, auto-start: true, mc-version: "1.21.4" }
+  prison: { core: paper, virtual-port: 1001 }
+"#,
+        )
+        .unwrap();
+        Kernel::new(cfg).unwrap()
+    }
+
+    #[test]
+    fn help_lists_every_command() {
+        let r = execute(&kernel(), "help");
+        for c in COMMANDS {
+            assert!(r.lines.iter().any(|l| l.contains(c.name)), "help missing {}", c.name);
+        }
+    }
+
+    #[test]
+    fn stop_and_reload_signal_actions() {
+        assert_eq!(execute(&kernel(), "stop").action, Action::Stop);
+        assert_eq!(execute(&kernel(), "reload").action, Action::Reload);
+    }
+
+    #[test]
+    fn server_info_and_unknown() {
+        let k = kernel();
+        let ok = execute(&k, "server info lobby");
+        assert!(ok.lines.iter().any(|l| l.contains("1.21.4")));
+        let bad = execute(&k, "server info ghost");
+        assert!(bad.lines[0].contains("Ошибка"));
+    }
+
+    #[test]
+    fn vp_list_sorted_and_lookup() {
+        let k = kernel();
+        let r = execute(&k, "vp list");
+        assert!(r.lines.iter().any(|l| l.contains("VP1000 -> lobby")));
+        let one = execute(&k, "vp info 1001");
+        assert!(one.lines[0].contains("prison"));
+        let miss = execute(&k, "vp info 9999");
+        assert!(miss.lines[0].contains("не зарегистрирован"));
+    }
+
+    #[test]
+    fn unimplemented_commands_are_honest() {
+        let k = kernel();
+        assert!(execute(&k, "server start lobby").lines[0].contains("Этап"));
+        assert!(execute(&k, "player transfer x 1001").lines[0].contains("Этап"));
+        assert!(execute(&k, "cpu rebalance").lines[0].contains("Этап"));
+    }
+
+    #[test]
+    fn unknown_command() {
+        assert!(execute(&kernel(), "frobnicate").lines[0].contains("Неизвестная"));
+        assert!(execute(&kernel(), "").lines.is_empty());
+    }
+}

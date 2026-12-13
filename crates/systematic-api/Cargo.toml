@@ -1,0 +1,13 @@
+[package]
+name = "systematic-api"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Shared contracts and types for Systematic (server ids, virtual ports, lifecycle states, errors)."
+
+[dependencies]
+serde = { workspace = true }
+thiserror = { workspace = true }

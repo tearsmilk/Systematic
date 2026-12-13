@@ -1,0 +1,44 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/systematic-api",
+    "crates/systematic-config",
+    "crates/systematic-kernel",
+    "crates/systematic-console",
+    "crates/systematic-bootstrap",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+authors = ["tearsmilk"]
+license = "MIT"
+repository = "https://github.com/tearsmilk/systematic"
+
+[workspace.dependencies]
+# Async runtime and networking (stands in for Netty on the JVM side).
+tokio = { version = "1.43.0", features = ["rt-multi-thread", "macros", "io-std", "io-util", "signal", "sync", "time"] }
+# Config: YAML via serde.
+serde = { version = "1.0.217", features = ["derive"] }
+serde_yaml = "0.9.34"
+# Logging/observability.
+tracing = "0.1.41"
+tracing-subscriber = { version = "0.3.19", features = ["env-filter", "fmt"] }
+# Errors.
+thiserror = "2.0.9"
+anyhow = "1.0.95"
+
+# Internal crates.
+systematic-api = { path = "crates/systematic-api" }
+systematic-config = { path = "crates/systematic-config" }
+systematic-kernel = { path = "crates/systematic-kernel" }
+systematic-console = { path = "crates/systematic-console" }
+
+[profile.release]
+# Squeeze the proxy for throughput: fat LTO, one codegen unit, abort on panic.
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

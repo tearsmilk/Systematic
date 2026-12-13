@@ -1,0 +1,10 @@
+/target
+**/*.rs.bk
+Cargo.lock.orig
+# Runtime working dirs (created by Systematic at run time)
+/runtime
+/logs
+/backups
+/servers
+# Workflow agent worktrees (transient)
+.claude/

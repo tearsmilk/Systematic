@@ -1,0 +1,72 @@
+# Systematic — центральная конфигурация.
+# Значения CPU и памяти здесь — ПРИМЕРЫ; приводите их в соответствие реальному оборудованию.
+# Виртуальные порты (virtual-port) — внутренние идентификаторы Systematic, НЕ TCP-порты ОС.
+
+network:
+  bind: "0.0.0.0"
+  port: 25565            # единственный публичный TCP-порт
+  online-mode: true
+  default-virtual-port: 1000   # куда (в лимбо/лобби) попадает игрок сразу после входа
+
+scheduler:
+  enabled: true
+  mode: auto             # static | dynamic | exclusive | shared | auto
+  reserved-cpus: [0, 1]  # ядра, которые Systematic держит под себя
+
+memory:
+  reserved: 2G           # память, зарезервированная под сам Systematic
+
+transport:
+  preferred: unix        # unix (Unix Domain Sockets) | tcp (локальный TCP)
+  allow-local-tcp-fallback: true
+
+servers:
+  lobby:
+    core: paper
+    virtual-port: 1000
+    auto-start: true
+    mc-version: "1.21.4"
+    accepts: "1.8-1.21.4"   # есть ViaVersion на бэкенде → диапазон; иначе только нативная версия
+    cpu:
+      mode: static
+      affinity: [2, 3]
+    memory:
+      min: 1G
+      max: 2G
+
+  prison:
+    core: paper
+    virtual-port: 1001
+    auto-start: true
+    mc-version: "1.21.4"
+    cpu:
+      mode: exclusive
+      affinity: [4, 5, 6, 7]
+    memory:
+      min: 2G
+      max: 8G
+
+  anarchy:
+    core: folia
+    virtual-port: 1002
+    auto-start: true
+    mc-version: "1.21.4"
+    cpu:
+      mode: exclusive
+      affinity: [8, 9, 10, 11]
+    memory:
+      min: 4G
+      max: 16G
+
+  rpg:
+    core: fabric
+    virtual-port: 1003
+    auto-start: false
+    mc-version: "1.21.1"
+    cpu:
+      mode: dynamic
+      min-cpus: 2
+      max-cpus: 4
+    memory:
+      min: 2G
+      max: 12G

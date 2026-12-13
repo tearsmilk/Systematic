@@ -1,0 +1,137 @@
+//! Systematic entry point.
+//!
+//! Starts with one command: initialise logging, load (or create) `config.yml`, build the kernel, report what
+//! stage 2 will auto-start, then run the interactive console until `stop`, EOF or Ctrl-C — shutting down cleanly.
+//! Networking, processes and the Minecraft gateway arrive in later stages; this is the lifecycle skeleton.
+
+use std::path::PathBuf;
+
+use anyhow::Context;
+use systematic_config::Config;
+use systematic_console::{execute, Action};
+use systematic_kernel::Kernel;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tracing::{error, info, warn};
+
+/// The config written on first run when none exists (the spec's example, trimmed to what stage 1 validates).
+const DEFAULT_CONFIG: &str = include_str!("../../../config.yml");
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    init_logging();
+
+    let config_path = config_path_from_args();
+    let config = load_or_create_config(&config_path)?;
+
+    let mut kernel = Kernel::new(config).context("building kernel")?;
+    info!(
+        servers = kernel.server_count(),
+        "Systematic запущен (config: {})",
+        config_path.display()
+    );
+    for r in kernel.auto_start_servers() {
+        info!("авто-запуск при Этапе 2: {} ({}, {})", r.id, r.core, r.virtual_port);
+    }
+    info!("Введите help для списка команд. stop или Ctrl-C — остановка.");
+
+    run_console(&mut kernel, &config_path).await?;
+
+    info!("Systematic остановлен.");
+    Ok(())
+}
+
+fn init_logging() {
+    use tracing_subscriber::{fmt, EnvFilter};
+    let filter = EnvFilter::try_from_env("SYSTEMATIC_LOG")
+        .or_else(|_| EnvFilter::try_new("info"))
+        .expect("valid default filter");
+    fmt().with_env_filter(filter).with_target(false).init();
+}
+
+fn config_path_from_args() -> PathBuf {
+    // `systematic [--config <path>] [<path>]`; default ./config.yml.
+    let mut args = std::env::args().skip(1).peekable();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--config" | "-c" => {
+                if let Some(p) = args.next() {
+                    return PathBuf::from(p);
+                }
+            }
+            other if !other.starts_with('-') => return PathBuf::from(other),
+            _ => {}
+        }
+    }
+    PathBuf::from("config.yml")
+}
+
+fn load_or_create_config(path: &PathBuf) -> anyhow::Result<Config> {
+    if !path.exists() {
+        warn!("{} не найден — создаю конфиг по умолчанию", path.display());
+        std::fs::write(path, DEFAULT_CONFIG)
+            .with_context(|| format!("writing default config to {}", path.display()))?;
+    }
+    Config::load(path).with_context(|| format!("loading {}", path.display()))
+}
+
+async fn run_console(kernel: &mut Kernel, config_path: &PathBuf) -> anyhow::Result<()> {
+    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    let mut stdout = tokio::io::stdout();
+
+    prompt(&mut stdout).await;
+    loop {
+        tokio::select! {
+            // Ctrl-C: graceful stop.
+            _ = tokio::signal::ctrl_c() => {
+                let _ = stdout.write_all(b"\n").await;
+                info!("Получен сигнал остановки.");
+                break;
+            }
+            // A console line (None = stdin closed, e.g. non-interactive).
+            line = lines.next_line() => {
+                let Some(line) = line.context("reading stdin")? else {
+                    info!("stdin закрыт — завершаюсь.");
+                    break;
+                };
+                let line = line.trim();
+                if line.is_empty() {
+                    prompt(&mut stdout).await;
+                    continue;
+                }
+                let response = execute(kernel, line);
+                for out in &response.lines {
+                    let _ = stdout.write_all(out.as_bytes()).await;
+                    let _ = stdout.write_all(b"\n").await;
+                }
+                match response.action {
+                    Action::Stop => break,
+                    Action::Reload => reload(kernel, config_path, &mut stdout).await,
+                    Action::None => {}
+                }
+                prompt(&mut stdout).await;
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn reload(kernel: &mut Kernel, config_path: &PathBuf, stdout: &mut tokio::io::Stdout) {
+    match Config::load(config_path) {
+        Ok(cfg) => match kernel.reload(cfg) {
+            Ok(n) => info!("Конфиг перечитан: {n} микросерверов."),
+            Err(e) => {
+                error!("reload: {e}");
+                let _ = stdout.write_all(format!("Ошибка reload: {e}\n").as_bytes()).await;
+            }
+        },
+        Err(e) => {
+            error!("reload: {e}");
+            let _ = stdout.write_all(format!("Ошибка чтения конфига: {e}\n").as_bytes()).await;
+        }
+    }
+}
+
+async fn prompt(stdout: &mut tokio::io::Stdout) {
+    let _ = stdout.write_all(b"systematic> ").await;
+    let _ = stdout.flush().await;
+}

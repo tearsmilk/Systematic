@@ -1,0 +1,23 @@
+[package]
+name = "systematic-bootstrap"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Systematic entry point: start the kernel, logging, console and graceful shutdown."
+
+[[bin]]
+name = "systematic"
+path = "src/main.rs"
+
+[dependencies]
+systematic-api = { workspace = true }
+systematic-config = { workspace = true }
+systematic-kernel = { workspace = true }
+systematic-console = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+anyhow = { workspace = true }
