@@ -1,0 +1,14 @@
+[package]
+name = "systematic-transport"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Systematic stage 4 crate (placeholder — to be implemented)."
+
+[dependencies]
+systematic-api = { workspace = true }
+tracing = { workspace = true }
+thiserror = { workspace = true }
