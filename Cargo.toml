@@ -9,6 +9,7 @@ members = [
     "crates/systematic-transport",
     "crates/systematic-ipc",
     "crates/systematic-virtual-network",
+    "crates/systematic-mc-protocol",
     "crates/systematic-kernel",
     "crates/systematic-console",
     "crates/systematic-bootstrap",
@@ -29,6 +30,7 @@ tokio = { version = "1.43.0", features = ["rt-multi-thread", "macros", "io-std",
 serde = { version = "1.0.217", features = ["derive"] }
 serde_yaml = "0.9.34"
 bincode = "1.3.3"
+flate2 = "1.0.35"
 # Logging/observability.
 tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.19", features = ["env-filter", "fmt"] }
@@ -45,6 +47,7 @@ systematic-memory = { path = "crates/systematic-memory" }
 systematic-transport = { path = "crates/systematic-transport" }
 systematic-ipc = { path = "crates/systematic-ipc" }
 systematic-virtual-network = { path = "crates/systematic-virtual-network" }
+systematic-mc-protocol = { path = "crates/systematic-mc-protocol" }
 systematic-kernel = { path = "crates/systematic-kernel" }
 systematic-console = { path = "crates/systematic-console" }
 

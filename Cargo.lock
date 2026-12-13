@@ -342,6 +342,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "systematic-mc-protocol"
+version = "0.1.0"
+dependencies = [
+ "systematic-api",
+ "thiserror",
+]
+
+[[package]]
 name = "systematic-memory"
 version = "0.1.0"
 dependencies = [

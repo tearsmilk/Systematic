@@ -1,0 +1,13 @@
+[package]
+name = "systematic-mc-protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Systematic stage 5 crate (placeholder — Minecraft Java protocol codec)."
+
+[dependencies]
+systematic-api = { workspace = true }
+thiserror = { workspace = true }
