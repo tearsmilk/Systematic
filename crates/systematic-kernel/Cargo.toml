@@ -17,6 +17,7 @@ systematic-memory = { workspace = true }
 systematic-transport = { workspace = true }
 systematic-ipc = { workspace = true }
 systematic-virtual-network = { workspace = true }
+systematic-gateway = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 

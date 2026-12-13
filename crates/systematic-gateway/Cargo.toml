@@ -6,7 +6,7 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Systematic stage 5 crate (placeholder — Minecraft gateway + limbo)."
+description = "Systematic stage 5 crate — Minecraft gateway + limbo (data plane)."
 
 [dependencies]
 systematic-api = { workspace = true }
@@ -14,3 +14,7 @@ systematic-mc-protocol = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+systematic-mc-protocol = { workspace = true }
+tokio = { workspace = true }

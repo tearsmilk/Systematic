@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use systematic_api::{Error, Result, ServerId, ServerState, VirtualPort};
 use systematic_config::{Config, ServerConfig};
+use systematic_gateway::{Gateway, GatewayConfig, SessionsHandle};
 use systematic_memory as mem;
 use systematic_process::{LaunchSpec, ProcessManager, RestartPolicy};
 use systematic_scheduler::affinity;
@@ -48,6 +49,8 @@ pub struct Kernel {
     vnet: Arc<Mutex<VirtualNetwork>>,
     tokens: BTreeMap<ServerId, String>,
     icp_endpoint: Option<Endpoint>,
+    gateway_sessions: Option<SessionsHandle>,
+    gateway_addr: Option<std::net::SocketAddr>,
     started_at: Instant,
 }
 
@@ -87,8 +90,44 @@ impl Kernel {
             vnet: Arc::new(Mutex::new(vnet)),
             tokens,
             icp_endpoint: None,
+            gateway_sessions: None,
+            gateway_addr: None,
             started_at: Instant::now(),
         })
+    }
+
+    // ---- Minecraft gateway (stage 5) ----
+
+    /// Binds the single public TCP port and runs the Minecraft gateway (server list, login, limbo). Call within a
+    /// runtime. Returns the bound address.
+    pub async fn start_gateway(&mut self) -> std::io::Result<std::net::SocketAddr> {
+        let net = &self.config.network;
+        let listener = tokio::net::TcpListener::bind(format!("{}:{}", net.bind, net.port)).await?;
+        let addr = listener.local_addr()?;
+        let cfg = GatewayConfig {
+            motd: "Systematic".to_string(),
+            max_players: 100,
+            online_mode: net.online_mode,
+            compression_threshold: None,
+        };
+        let gateway = Gateway::new(cfg);
+        self.gateway_sessions = Some(gateway.sessions());
+        self.gateway_addr = Some(addr);
+        tokio::spawn(gateway.serve(listener));
+        Ok(addr)
+    }
+
+    /// Players currently held by the gateway (limbo), as (name, uuid).
+    pub fn players(&self) -> Vec<(String, String)> {
+        self.gateway_sessions
+            .as_ref()
+            .map(|s| s.list())
+            .unwrap_or_default()
+    }
+
+    /// The bound public address of the gateway, once started.
+    pub fn gateway_addr(&self) -> Option<std::net::SocketAddr> {
+        self.gateway_addr
     }
 
     // ---- virtual network + ICP (stage 4) ----

@@ -35,6 +35,10 @@ async fn main() -> anyhow::Result<()> {
         Ok(ep) => info!("ICP слушает на {ep}"),
         Err(e) => warn!("не удалось запустить ICP: {e}"),
     }
+    match kernel.start_gateway().await {
+        Ok(addr) => info!("Шлюз Minecraft (лимбо) слушает на {addr}"),
+        Err(e) => warn!("не удалось запустить шлюз Minecraft: {e}"),
+    }
 
     // Auto-start the servers marked auto-start (stage 2: real child processes).
     let auto: Vec<String> = kernel

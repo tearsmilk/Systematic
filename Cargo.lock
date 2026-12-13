@@ -384,6 +384,7 @@ version = "0.1.0"
 dependencies = [
  "systematic-api",
  "systematic-config",
+ "systematic-gateway",
  "systematic-ipc",
  "systematic-memory",
  "systematic-process",

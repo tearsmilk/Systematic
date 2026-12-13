@@ -137,7 +137,7 @@ pub fn execute(kernel: &Kernel, line: &str) -> Response {
         "cpu" => cpu(kernel, args),
         "memory" => memory(kernel, args),
         "vp" => vp(kernel, args),
-        "player" => player(args),
+        "player" => player(kernel, args),
         "network" => network(kernel, args),
         other => Response::line(format!("Неизвестная команда «{other}». Наберите help.")),
     }
@@ -449,10 +449,18 @@ fn vp(kernel: &Kernel, args: &[&str]) -> Response {
     }
 }
 
-fn player(args: &[&str]) -> Response {
+fn player(kernel: &Kernel, args: &[&str]) -> Response {
     match args.first().copied() {
         Some("list") | None => {
-            Response::line("player list: игроки появятся на Этапе 5 (шлюз Minecraft).")
+            let players = kernel.players();
+            let mut out = vec![format!("Игроки в лимбо ({}):", players.len())];
+            for (name, uuid) in &players {
+                out.push(format!("  {name}  {uuid}"));
+            }
+            if players.is_empty() {
+                out.push("  (никого)".to_string());
+            }
+            Response::lines(out)
         }
         Some("transfer") => Response::line("player transfer: переходы появятся на Этапе 7."),
         Some(other) => Response::line(format!("Неизвестная подкоманда «player {other}».")),
