@@ -445,6 +445,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "systematic-transfer"
+version = "0.1.0"
+dependencies = [
+ "systematic-api",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "systematic-transport"
 version = "0.1.0"
 dependencies = [

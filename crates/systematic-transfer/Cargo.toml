@@ -1,0 +1,15 @@
+[package]
+name = "systematic-transfer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Systematic stage 7 crate (placeholder — player transfer orchestration)."
+
+[dependencies]
+systematic-api = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+thiserror = { workspace = true }
