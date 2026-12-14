@@ -108,11 +108,26 @@ impl Kernel {
         let net = &self.config.network;
         let listener = tokio::net::TcpListener::bind(format!("{}:{}", net.bind, net.port)).await?;
         let addr = listener.local_addr()?;
+        // Capture-limbo: разбираем адрес бэкенда из конфига (loopback). Битый адрес — предупреждение и
+        // откат на встроенное лимбо 765.
+        let capture_backend = self.config.capture_limbo.backend.as_deref().and_then(|s| {
+            match s.parse::<std::net::SocketAddr>() {
+                Ok(addr) => Some(addr),
+                Err(e) => {
+                    tracing::warn!("capture-limbo: не удалось разобрать backend '{s}': {e}");
+                    None
+                }
+            }
+        });
+        if let Some(backend) = capture_backend {
+            tracing::info!(%backend, "capture-limbo включён: логин будет захвачен у бэкенда");
+        }
         let cfg = GatewayConfig {
             motd: "Systematic".to_string(),
             max_players: 100,
             online_mode: net.online_mode,
             compression_threshold: None,
+            capture_backend,
         };
         let accepts: BTreeMap<String, (Option<String>, Option<String>)> = self
             .config

@@ -22,8 +22,21 @@ pub struct Config {
     pub memory: Memory,
     #[serde(default)]
     pub transport: Transport,
+    /// Optional capture-limbo: when a `backend` address is set, the gateway captures that backend's login
+    /// sequence and replays it to clients whose protocol matches it (stage 5, milestone 1).
+    #[serde(default, rename = "capture-limbo")]
+    pub capture_limbo: CaptureLimbo,
     #[serde(default)]
     pub servers: BTreeMap<String, ServerConfig>,
+}
+
+/// Capture-limbo settings. Absent/empty = disabled (built-in 765 limbo only).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct CaptureLimbo {
+    /// Loopback address of the backend to capture the login from, e.g. "127.0.0.1:25599". When unset,
+    /// capture-limbo is disabled.
+    #[serde(default)]
+    pub backend: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -445,5 +458,19 @@ servers:
         let c = Config::from_yaml("{}").expect("empty ok");
         assert_eq!(c.network.port, 25565);
         assert!(c.servers.is_empty());
+        // capture-limbo disabled by default.
+        assert_eq!(c.capture_limbo.backend, None);
+    }
+
+    #[test]
+    fn capture_limbo_backend_parses() {
+        let c = Config::from_yaml(
+            r#"
+capture-limbo:
+  backend: "127.0.0.1:25599"
+"#,
+        )
+        .expect("valid");
+        assert_eq!(c.capture_limbo.backend.as_deref(), Some("127.0.0.1:25599"));
     }
 }

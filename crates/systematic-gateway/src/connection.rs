@@ -15,6 +15,7 @@ use systematic_mc_protocol::packets::{
     configuration, handshake, login, play, status, PROTOCOL_VERSION, VERSION_NAME,
 };
 
+use crate::capture::{self, CaptureCache};
 use crate::md5::{format_uuid, offline_uuid};
 use crate::registry::registry_codec;
 use crate::{GatewayConfig, SessionsHandle};
@@ -43,6 +44,7 @@ pub(crate) async fn handle_connection(
     cfg: Arc<GatewayConfig>,
     sessions: SessionsHandle,
     directory: Arc<dyn ServerDirectory>,
+    capture: CaptureCache,
 ) -> Result<(), ConnError> {
     // Низкая задержка для мелких пакетов (ping/keepalive).
     let _ = stream.set_nodelay(true);
@@ -56,7 +58,7 @@ pub(crate) async fn handle_connection(
 
     match hs.next_state {
         1 => handle_status(&mut io, &cfg, &sessions).await,
-        2 => handle_login(&mut io, &cfg, &sessions, hs.protocol, directory).await,
+        2 => handle_login(&mut io, &cfg, &sessions, hs.protocol, directory, &capture).await,
         n => {
             tracing::debug!(next_state = n, "неизвестный next_state в Handshake");
             Ok(())
@@ -103,15 +105,46 @@ async fn handle_status(
     Ok(())
 }
 
-/// Фаза Login (offline-mode) с воротами по версии протокола.
+/// Фаза Login (offline-mode). Если включён capture-limbo — пытаемся переиграть захваченный у бэкенда
+/// логин; иначе (или при неудаче захвата) — встроенное лимбо 765 с воротами по версии.
 async fn handle_login(
     io: &mut PacketIo<TcpStream>,
     cfg: &GatewayConfig,
     sessions: &SessionsHandle,
     protocol: i32,
     directory: Arc<dyn ServerDirectory>,
+    capture: &CaptureCache,
 ) -> Result<(), ConnError> {
-    // Ворота версии: лимбо пока говорит только на 765 (1.20.4).
+    // Capture-limbo: ворота по версии НЕ применяем заранее — читаем LoginStart и сверяем протокол с
+    // захваченным у бэкенда. При любой неудаче откатываемся на встроенный путь.
+    if let Some(backend) = cfg.capture_backend {
+        let (id, body) = io.read_packet().await?;
+        if id != login::LoginStart::ID {
+            return Err(ConnError::Protocol("ожидался LoginStart"));
+        }
+        let start =
+            login::LoginStart::decode(&body).ok_or(ConnError::Protocol("битый LoginStart"))?;
+
+        match capture.get_or_capture(backend, &start.name).await {
+            Ok(cap) if cap.protocol == protocol => {
+                return handle_login_capture(io, cfg, sessions, &start, &cap).await;
+            }
+            Ok(cap) => {
+                tracing::debug!(
+                    client = protocol,
+                    backend = cap.protocol,
+                    "capture-limbo: протокол клиента не совпадает с бэкендом; откат на встроенное лимбо"
+                );
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "capture-limbo: захват не удался; откат на встроенное лимбо 765");
+            }
+        }
+        // Откат: встроенное лимбо 765 с уже прочитанным LoginStart.
+        return builtin_limbo(io, cfg, sessions, start, protocol, directory).await;
+    }
+
+    // --- Путь по умолчанию: встроенное лимбо 765 с воротами по версии. ---
     if protocol != PROTOCOL_VERSION {
         let reason = text_component_json("Нужен Minecraft 1.20.4 (протокол 765)");
         io.write_packet(login::DISCONNECT_ID, &login::encode_disconnect(&reason))
@@ -125,7 +158,16 @@ async fn handle_login(
         return Err(ConnError::Protocol("ожидался LoginStart"));
     }
     let start = login::LoginStart::decode(&body).ok_or(ConnError::Protocol("битый LoginStart"))?;
+    builtin_limbo(io, cfg, sessions, start, protocol, directory).await
+}
 
+/// Общий префикс offline-логина: предупреждение online-mode, (опц.) SetCompression, LoginSuccess, приём
+/// LoginAcknowledged. Возвращает `(uuid, uuid_str)`.
+async fn do_offline_login(
+    io: &mut PacketIo<TcpStream>,
+    cfg: &GatewayConfig,
+    start: &login::LoginStart,
+) -> Result<(u128, String), ConnError> {
     if cfg.online_mode {
         // ЧЕСТНО: полноценная онлайн-аутентификация (шифрование + sessionserver Mojang) не реализована.
         // Не подделываем аутентификацию — явно продолжаем в offline-mode и предупреждаем об этом.
@@ -159,7 +201,19 @@ async fn handle_login(
     if id != login::LoginAcknowledged::ID {
         return Err(ConnError::Protocol("ожидался LoginAcknowledged"));
     }
+    Ok((uuid, uuid_str))
+}
 
+/// Встроенное лимбо 765: offline-login + вручную собранная фаза Configuration + Play-лимбо.
+async fn builtin_limbo(
+    io: &mut PacketIo<TcpStream>,
+    cfg: &GatewayConfig,
+    sessions: &SessionsHandle,
+    start: login::LoginStart,
+    protocol: i32,
+    directory: Arc<dyn ServerDirectory>,
+) -> Result<(), ConnError> {
+    let (_uuid, uuid_str) = do_offline_login(io, cfg, &start).await?;
     configure(io).await?;
     enter_limbo(
         io,
@@ -171,6 +225,63 @@ async fn handle_login(
         directory,
     )
     .await
+}
+
+/// Capture-лимбо: offline-login, затем переигрывание захваченных у бэкенда кадров (Configuration +
+/// LoginPlay) и цикл удержания (keepalive).
+///
+/// NEEDS LIVE VERIFICATION: сервербаунд-флоу фазы Configuration со стороны КЛИЕНТА (мы дренируем его
+/// пакеты до FinishConfigurationAck, id которого версионно-зависим — см. [`capture::ids_1_21`]), а также
+/// то, что реальный клиент войдёт в мир по переигранным кадрам.
+async fn handle_login_capture(
+    io: &mut PacketIo<TcpStream>,
+    cfg: &GatewayConfig,
+    sessions: &SessionsHandle,
+    start: &login::LoginStart,
+    cap: &capture::CapturedLogin,
+) -> Result<(), ConnError> {
+    let (_uuid, uuid_str) = do_offline_login(io, cfg, start).await?;
+
+    let Some((config_frames, play_frame)) = cap.split_login_play() else {
+        return Err(ConnError::Protocol("пустой захват логина (нет кадров)"));
+    };
+
+    // Переигрываем все клиентбаунд-кадры фазы Configuration (KnownPacks, RegistryData, FinishConfiguration
+    // и т. п.) — клиент ответит своими сервербаунд-пакетами, которые мы дренируем ниже.
+    capture::replay_frames(io, config_frames).await?;
+
+    // Дренируем сервербаунд клиента фазы Configuration (ClientInformation, brand, эхо KnownPacks,
+    // KeepAlive) до AcknowledgeFinishConfiguration.
+    loop {
+        let (id, _body) = io.read_packet().await?;
+        if id == capture::ids_1_21::CONFIG_FINISH_ACK_SB {
+            break;
+        }
+        tracing::trace!(
+            packet_id = id,
+            "capture-limbo: configuration, пропускаем сервербаунд клиента"
+        );
+    }
+
+    // Переигрываем LoginPlay и входим в удержание.
+    let play_vec = play_frame.to_vec();
+    capture::replay_frames(io, std::slice::from_ref(&play_vec)).await?;
+
+    tracing::info!(
+        player = start.name,
+        uuid = uuid_str,
+        protocol = cap.protocol,
+        "игрок вошёл в capture-лимбо"
+    );
+    sessions.add(&start.name, &uuid_str);
+    let result = capture::capture_hold(io).await.map_err(ConnError::Io);
+    sessions.remove(&uuid_str);
+    tracing::info!(
+        player = start.name,
+        uuid = uuid_str,
+        "игрок покинул capture-лимбо"
+    );
+    result
 }
 
 /// Фаза Configuration: отдаём реестры и ждём подтверждения входа в Play.

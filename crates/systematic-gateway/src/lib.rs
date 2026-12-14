@@ -21,15 +21,18 @@
 //! `online_mode = true`, шлюз один раз логирует предупреждение и продолжает в offline-mode — без подделки
 //! аутентификации.
 
+pub mod capture;
 mod connection;
 mod md5;
 mod registry;
 
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use tokio::net::TcpListener;
 
+pub use capture::{CaptureCache, CapturedLogin};
 pub use md5::{format_uuid, offline_uuid};
 
 /// Конфигурация шлюза.
@@ -44,6 +47,9 @@ pub struct GatewayConfig {
     pub online_mode: bool,
     /// Порог сжатия пакетов: `Some(n)` — включить сжатие (SetCompression) с порогом `n` байт.
     pub compression_threshold: Option<usize>,
+    /// Capture-limbo: если задан, адрес (loopback) бэкенда, у которого захватывается логин для клиентов
+    /// того же протокола. `None` — только встроенное лимбо 765. См. [`capture`].
+    pub capture_backend: Option<SocketAddr>,
 }
 
 impl Default for GatewayConfig {
@@ -53,6 +59,7 @@ impl Default for GatewayConfig {
             max_players: 100,
             online_mode: false,
             compression_threshold: None,
+            capture_backend: None,
         }
     }
 }
@@ -135,6 +142,8 @@ pub struct Gateway {
     cfg: GatewayConfig,
     sessions: Sessions,
     directory: std::sync::Arc<dyn systematic_transfer::ServerDirectory>,
+    /// Общий кэш захваченного логина (один захват на процесс).
+    capture: CaptureCache,
 }
 
 impl Gateway {
@@ -144,6 +153,7 @@ impl Gateway {
             cfg,
             sessions: Sessions::new(),
             directory: std::sync::Arc::new(NoDirectory),
+            capture: CaptureCache::new(),
         }
     }
 
@@ -157,6 +167,7 @@ impl Gateway {
             cfg,
             sessions: Sessions::new(),
             directory,
+            capture: CaptureCache::new(),
         }
     }
 
@@ -170,6 +181,7 @@ impl Gateway {
         let cfg = Arc::new(self.cfg);
         let sessions = self.sessions.handle();
         let directory = self.directory;
+        let capture = self.capture;
         loop {
             match listener.accept().await {
                 Ok((stream, peer)) => {
@@ -177,9 +189,11 @@ impl Gateway {
                     let cfg = Arc::clone(&cfg);
                     let sessions = sessions.clone();
                     let directory = Arc::clone(&directory);
+                    let capture = capture.clone();
                     tokio::spawn(async move {
                         if let Err(err) =
-                            connection::handle_connection(stream, cfg, sessions, directory).await
+                            connection::handle_connection(stream, cfg, sessions, directory, capture)
+                                .await
                         {
                             tracing::debug!(error = %err, "соединение завершилось с ошибкой");
                         }
