@@ -67,7 +67,7 @@ public record Config(
 
     public record ServerConfig(String core, VirtualPort virtualPort, boolean autoStart,
                                String mcVersion, String accepts, CpuConfig cpu,
-                               ServerMemory memory, LaunchConfig launch) {
+                               ServerMemory memory, LaunchConfig launch, boolean autoVia) {
     }
 
     // ---- loading ----
@@ -183,7 +183,10 @@ public record Config(
             launch = launchFromMap(name, cast(lm0));
         }
 
-        return new ServerConfig(core, new VirtualPort(vp), autoStart, mcVersion, accepts, cpu, memory, launch);
+        boolean autoVia = bool(m, "auto-via", false);
+
+        return new ServerConfig(core, new VirtualPort(vp), autoStart, mcVersion, accepts, cpu, memory,
+                launch, autoVia);
     }
 
     private static LaunchConfig launchFromMap(String name, Map<String, Object> lm) {

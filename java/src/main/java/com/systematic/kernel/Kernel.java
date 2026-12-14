@@ -22,6 +22,7 @@ import com.systematic.process.LaunchSpec;
 import com.systematic.process.ProcessHandle;
 import com.systematic.process.ProcessManager;
 import com.systematic.process.RestartPolicy;
+import com.systematic.provision.ViaProvisioner;
 import com.systematic.scheduler.Affinity;
 import com.systematic.scheduler.CpuMode;
 import com.systematic.scheduler.CpuTopology;
@@ -324,6 +325,13 @@ public final class Kernel {
             Files.createDirectories(spec.workDir());
         } catch (IOException e) {
             throw new SystematicException(id + ": не удалось создать каталог: " + e.getMessage(), e);
+        }
+
+        // Auto-provision Via* plugins into the backend's plugins/ so it accepts (almost) any client version
+        // (version translation is the backend's job; the limbo only needs the client to reach the menu).
+        Config.ServerConfig sc = config.servers().get(id.value());
+        if (sc != null && sc.autoVia() && ViaProvisioner.supportsBukkitPlugins(sc.core())) {
+            ViaProvisioner.ensure(spec.workDir().resolve("plugins"));
         }
 
         // CPU affinity: wrap the launch in `taskset -c <cpus>` so the JVM and its threads start pinned.
