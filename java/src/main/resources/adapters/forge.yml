@@ -1,0 +1,25 @@
+# Встроенный адаптер: Forge (модлоадер).
+# ПРОВИЗОРНО: значения-заготовки; ядро поддержано только после интеграционного теста.
+# Современный Forge запускается через run-скрипты / @args-файл, а не через -jar.
+# Путь к unix_args.txt зависит от версии — значение ниже ПРОВИЗОРНО и, как правило,
+# должно быть переопределено пользовательским adapters/forge.yml под конкретную сборку.
+name: forge
+family: forge
+program: java
+gc: g1
+jar: null
+program_args: ["@libraries/net/minecraftforge/forge/unix_args.txt", "nogui"]
+ready_marker: "Done ("
+stop_command: stop
+stop_timeout_seconds: 30
+online_mode: false
+# Проброс идентичности на Forge за прокси — BungeeCord-стиль (провизорно).
+forwarding: bungeecord
+vanilla_compatible: true
+config_files:
+  - path: server.properties
+    format: properties
+    set:
+      server-port: "{port}"
+      online-mode: "false"
+      server-ip: "127.0.0.1"

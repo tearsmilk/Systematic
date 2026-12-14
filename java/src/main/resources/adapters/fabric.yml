@@ -1,0 +1,23 @@
+# Встроенный адаптер: Fabric (модлоадер).
+# ПРОВИЗОРНО: значения-заготовки; ядро поддержано только после интеграционного теста.
+# Velocity modern forwarding требует серверного мода FabricProxy-Lite —
+# без него форвардинг не работает (провизорно).
+name: fabric
+family: fabric
+program: java
+gc: g1
+jar: fabric-server-launch.jar
+program_args: ["-jar", "{jar}", "nogui"]
+ready_marker: "Done ("
+stop_command: stop
+stop_timeout_seconds: 30
+online_mode: false
+forwarding: velocity-modern
+vanilla_compatible: true
+config_files:
+  - path: server.properties
+    format: properties
+    set:
+      server-port: "{port}"
+      online-mode: "false"
+      server-ip: "127.0.0.1"

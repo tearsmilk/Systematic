@@ -1,0 +1,23 @@
+# Встроенный адаптер: custom — минимальная заготовка под переопределение.
+# Предназначен для того, чтобы пользователь положил adapters/custom.yml
+# (или свой adapters/<имя>.yml) и задал всё под своё ядро. Любое поле
+# переопределяемо; значения ниже — лишь разумный минимум.
+name: custom
+family: custom
+program: java
+gc: none
+jar: server.jar
+program_args: ["-jar", "{jar}", "nogui"]
+ready_marker: "Done ("
+stop_command: stop
+stop_timeout_seconds: 30
+online_mode: false
+forwarding: none
+vanilla_compatible: false
+config_files:
+  - path: server.properties
+    format: properties
+    set:
+      server-port: "{port}"
+      online-mode: "false"
+      server-ip: "127.0.0.1"
