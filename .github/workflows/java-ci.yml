@@ -1,0 +1,27 @@
+# Copyright (c) 2026 tearsmilk & TNQKO. All rights reserved. Proprietary — see LICENSE.md.
+name: java-ci
+
+on:
+  push:
+    paths:
+      - 'java/**'
+      - '.github/workflows/java-ci.yml'
+  pull_request:
+    paths:
+      - 'java/**'
+      - '.github/workflows/java-ci.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Build and test (Java edition)
+        working-directory: java
+        run: mvn -B -ntp verify
