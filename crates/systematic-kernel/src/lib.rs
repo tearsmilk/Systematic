@@ -498,9 +498,10 @@ impl Kernel {
 
     // ---- Memory manager (stage 3) ----
 
-    /// System memory, if readable.
+    /// System memory, if readable. cgroup-aware: prefers the container's cgroup limit over host RAM, so the
+    /// admission check does not over-admit on a panel slot (falls back to `/proc/meminfo` when uncapped).
     pub fn system_memory(&self) -> Option<mem::SystemMemory> {
-        mem::read_system_memory()
+        mem::read_effective_memory()
     }
 
     /// Bytes reserved for Systematic (config memory.reserved), or 0.

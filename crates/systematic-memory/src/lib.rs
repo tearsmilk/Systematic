@@ -104,6 +104,105 @@ pub fn process_rss(_pid: u32) -> Option<u64> {
     None
 }
 
+// ---- cgroup-aware эффективная память (панельный фикс) -------------------------------------------
+//
+// Внутри контейнера (панельный хостинг) `/proc/meminfo` показывает ВСЮ память физической машины, а не
+// лимит слота, поэтому допуск по памяти переподписывал бы RAM. [`read_effective_memory`] предпочитает
+// лимит cgroup (v2 `memory.max` / v1 `memory.limit_in_bytes`) и откатывается к `/proc/meminfo`, только
+// когда реального лимита нет. Разбор — чистые функции под тестами; чтение файлов — тонкие обёртки.
+
+/// Лимит cgroup на уровне или выше этого считается «без лимита» (сентинелы v1 вроде
+/// `0x7FFF_FFFF_FFFF_F000` или прочие абсурдно большие значения). Совпадает с Java-изданием (½ i64::MAX).
+const UNLIMITED_THRESHOLD: u64 = (i64::MAX as u64) / 2;
+
+/// Разбирает значение cgroup v2 `memory.max`: число байт или `"max"` (без лимита → `None`).
+/// `None` также при непарсящемся вводе или сентинел-большом значении.
+pub fn parse_cgroup_v2_max(text: &str) -> Option<u64> {
+    let s = text.trim();
+    if s.is_empty() || s == "max" {
+        return None;
+    }
+    match s.parse::<u64>() {
+        Ok(v) if v > 0 && v < UNLIMITED_THRESHOLD => Some(v),
+        _ => None,
+    }
+}
+
+/// Разбирает одно-числовой файл cgroup (usage/limit); `None` при непарсящемся или сентинел-большом.
+pub fn parse_cgroup_long(text: &str) -> Option<u64> {
+    let s = text.trim();
+    if s.is_empty() || s == "max" {
+        return None;
+    }
+    let first = s.split_whitespace().next()?;
+    match first.parse::<u64>() {
+        Ok(v) if v < UNLIMITED_THRESHOLD => Some(v),
+        _ => None,
+    }
+}
+
+/// Чистый комбинатор: по снимку хоста и (опциональным) лимиту/использованию cgroup возвращает
+/// эффективный потолок памяти. Лимит cgroup побеждает только если он реальный (задан и, когда известен
+/// total хоста, строго меньше него); доступно = лимит минус использование, но не больше доступного хоста.
+pub fn effective_memory(
+    host: Option<SystemMemory>,
+    cgroup_limit: Option<u64>,
+    cgroup_usage: Option<u64>,
+) -> Option<SystemMemory> {
+    let cap_applies = match (cgroup_limit, host) {
+        (Some(limit), Some(h)) => limit < h.total,
+        (Some(_), None) => true,
+        (None, _) => false,
+    };
+    if !cap_applies {
+        return host;
+    }
+    let limit = cgroup_limit?;
+    let usage = cgroup_usage.unwrap_or(0);
+    let mut avail = limit.saturating_sub(usage);
+    if let Some(h) = host {
+        avail = avail.min(h.available);
+    }
+    Some(SystemMemory {
+        total: limit,
+        available: avail,
+    })
+}
+
+/// Эффективная память для решений о допуске: cgroup v2, затем v1, затем `/proc/meminfo`. Именно это
+/// ядро должно спрашивать на панельном слоте, чтобы не переподписывать RAM хоста.
+#[cfg(target_os = "linux")]
+pub fn read_effective_memory() -> Option<SystemMemory> {
+    let host = read_system_memory();
+    // cgroup v2 (unified hierarchy)
+    if let Some(limit) = std::fs::read_to_string("/sys/fs/cgroup/memory.max")
+        .ok()
+        .and_then(|t| parse_cgroup_v2_max(&t))
+    {
+        let usage = std::fs::read_to_string("/sys/fs/cgroup/memory.current")
+            .ok()
+            .and_then(|t| parse_cgroup_long(&t));
+        return effective_memory(host, Some(limit), usage);
+    }
+    // cgroup v1
+    if let Some(limit) = std::fs::read_to_string("/sys/fs/cgroup/memory/memory.limit_in_bytes")
+        .ok()
+        .and_then(|t| parse_cgroup_long(&t))
+    {
+        let usage = std::fs::read_to_string("/sys/fs/cgroup/memory/memory.usage_in_bytes")
+            .ok()
+            .and_then(|t| parse_cgroup_long(&t));
+        return effective_memory(host, Some(limit), usage);
+    }
+    host
+}
+
+/// На не-Linux эффективная память = системная (cgroup недоступен).
+#[cfg(not(target_os = "linux"))]
+pub fn read_effective_memory() -> Option<SystemMemory> {
+    read_system_memory()
+}
+
 /// Запрос на допуск к старту нового микросервера, всё в байтах.
 ///
 /// Поля [`reserved`](Self::reserved) и [`others_committed_xmx`](Self::others_committed_xmx) — это **учёт на
@@ -458,6 +557,72 @@ Threads:  40
         // Не падает: на Linux вернёт снимок, иначе None. Проверяем только отсутствие паники и инвариант.
         if let Some(m) = read_system_memory() {
             assert!(m.total >= m.available);
+        }
+    }
+
+    const G: u64 = 1024 * 1024 * 1024;
+
+    #[test]
+    fn parse_cgroup_v2_max_handles_max_and_numbers() {
+        assert_eq!(parse_cgroup_v2_max("max"), None);
+        assert_eq!(parse_cgroup_v2_max(""), None);
+        assert_eq!(parse_cgroup_v2_max("8589934592\n"), Some(8 * G));
+        // Сентинел-большое (v1-подобное) трактуем как «без лимита».
+        assert_eq!(parse_cgroup_v2_max("9223372036854771712"), None);
+    }
+
+    #[test]
+    fn parse_cgroup_long_reads_usage() {
+        assert_eq!(parse_cgroup_long("1234567\n"), Some(1_234_567));
+        assert_eq!(parse_cgroup_long("max"), None);
+        assert_eq!(parse_cgroup_long("garbage"), None);
+    }
+
+    #[test]
+    fn effective_memory_prefers_cgroup_cap() {
+        let host = Some(SystemMemory {
+            total: 16 * G,
+            available: 12 * G,
+        });
+        let eff = effective_memory(host, Some(8 * G), Some(2 * G)).unwrap();
+        assert_eq!(eff.total, 8 * G);
+        assert_eq!(eff.available, 6 * G); // 8G - 2G, не больше 12G хоста
+    }
+
+    #[test]
+    fn effective_memory_clamps_available_to_host() {
+        let host = Some(SystemMemory {
+            total: 16 * G,
+            available: G,
+        });
+        let eff = effective_memory(host, Some(8 * G), Some(0)).unwrap();
+        assert_eq!(eff.total, 8 * G);
+        assert_eq!(eff.available, G); // ограничено доступным хоста
+    }
+
+    #[test]
+    fn effective_memory_ignores_cap_at_or_above_host_total() {
+        let host = Some(SystemMemory {
+            total: 8 * G,
+            available: 6 * G,
+        });
+        // лимит == total хоста → не реальный лимит → откат к хосту
+        assert_eq!(effective_memory(host, Some(8 * G), Some(0)), host);
+    }
+
+    #[test]
+    fn effective_memory_no_cap_returns_host() {
+        let host = Some(SystemMemory {
+            total: 8 * G,
+            available: 6 * G,
+        });
+        assert_eq!(effective_memory(host, None, None), host);
+    }
+
+    #[test]
+    fn read_effective_memory_does_not_panic() {
+        if let Some(m) = read_effective_memory() {
+            assert!(m.available <= m.total);
         }
     }
 }

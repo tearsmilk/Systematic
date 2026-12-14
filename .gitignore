@@ -11,3 +11,8 @@ Cargo.lock.orig
 # Java edition build output
 /java/target
 **/target/
+
+# Launcher build artifacts (native binary embedded at build time)
+/launcher/build
+/launcher/systematic-launcher.jar
+/launcher/src/main/resources/native/
