@@ -16,3 +16,5 @@ Cargo.lock.orig
 /launcher/build
 /launcher/systematic-launcher.jar
 /launcher/src/main/resources/native/
+# стрэй-копия jar для доставки (не артефакт репо)
+/systematic.jar
