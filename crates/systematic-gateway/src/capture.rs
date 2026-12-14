@@ -102,9 +102,11 @@ pub mod ids_1_21 {
     pub const CONFIG_KNOWN_PACKS_CB: i32 = 0x0E;
 
     // ---- Play phase (цикл удержания в лимбо) ----
-    /// Клиентбаунд `KeepAlive`. NEEDS LIVE VERIFICATION (в 1.20.4 было 0x24; в 1.21.x сдвинулось).
-    pub const PLAY_KEEP_ALIVE_CB: i32 = 0x27;
-    /// Сервербаунд `KeepAlive`. NEEDS LIVE VERIFICATION.
+    /// Клиентбаунд `KeepAlive`. Проверено дампом живого 1.21.11 (протокол 774): 0x2b.
+    /// (В 1.20.4 было 0x24.) При смене версии сверяйте дампом.
+    pub const PLAY_KEEP_ALIVE_CB: i32 = 0x2B;
+    /// Сервербаунд `KeepAlive`. Мы его не шлём (клиентский keepalive читаем-и-игнорируем), значение
+    /// информационное. NEEDS LIVE VERIFICATION при необходимости.
     pub const PLAY_KEEP_ALIVE_SB: i32 = 0x1A;
 }
 
@@ -328,10 +330,10 @@ pub async fn capture_login(addr: &str, protocol: i32, username: &str) -> io::Res
     })
 }
 
-/// Тело сервербаунд `ClientInformation` для современного флоу (ориентир 1.20.5/1.21).
+/// Тело сервербаунд `ClientInformation` для современного флоу (1.21.2+/1.21.11).
 ///
-/// NEEDS LIVE VERIFICATION: в 1.21.2+ в конце добавилось поле `particle_status` (VarInt). Если бэкенд
-/// — 1.21.2+, допишите его здесь (`write_varint(&mut b, 0)`).
+/// Поле `particle_status` (VarInt) в конце ОБЯЗАТЕЛЬНО начиная с 1.21.2 — без него сервер 1.21.11
+/// отклоняет вход на фазе Configuration (проверено дампом живого 1.21.11, протокол 774).
 fn client_information_body() -> Vec<u8> {
     let mut b = Vec::new();
     write_string(&mut b, "en_us"); // locale
@@ -342,6 +344,7 @@ fn client_information_body() -> Vec<u8> {
     write_varint(&mut b, 1); // main_hand = right
     b.push(0); // enable_text_filtering = false
     b.push(1); // allow_server_listings = true
+    write_varint(&mut b, 0); // particle_status (1.21.2+): 0 = all
     b
 }
 
