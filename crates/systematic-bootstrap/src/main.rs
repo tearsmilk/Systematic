@@ -98,20 +98,32 @@ async fn run_console(kernel: &mut Kernel, config_path: &PathBuf) -> anyhow::Resu
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut stdout = tokio::io::stdout();
 
+    // На панелях (Pterodactyl и т.п.) и в фоне stdin может быть закрыт сразу. Закрытый stdin — НЕ повод
+    // завершаться: шлюз и дочерние серверы должны работать, остановка приходит сигналом (SIGTERM/SIGINT).
+    let mut stdin_open = true;
+    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .context("установка обработчика SIGTERM")?;
+
     prompt(&mut stdout).await;
     loop {
         tokio::select! {
             // Ctrl-C: graceful stop.
             _ = tokio::signal::ctrl_c() => {
                 let _ = stdout.write_all(b"\n").await;
-                info!("Получен сигнал остановки.");
+                info!("Получен сигнал остановки (Ctrl-C).");
                 break;
             }
-            // A console line (None = stdin closed, e.g. non-interactive).
-            line = lines.next_line() => {
+            // SIGTERM: панель/систем останавливают процесс этим сигналом.
+            _ = sigterm.recv() => {
+                info!("Получен SIGTERM — останавливаюсь.");
+                break;
+            }
+            // A console line (None = stdin closed). Пока stdin открыт.
+            line = lines.next_line(), if stdin_open => {
                 let Some(line) = line.context("reading stdin")? else {
-                    info!("stdin закрыт — завершаюсь.");
-                    break;
+                    info!("stdin закрыт — консоль недоступна, работаю до сигнала остановки (stop извне/SIGTERM).");
+                    stdin_open = false;
+                    continue;
                 };
                 let line = line.trim();
                 if line.is_empty() {
